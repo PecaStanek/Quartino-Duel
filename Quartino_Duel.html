@@ -1,0 +1,2706 @@
+<!DOCTYPE html>
+<!--
+  QUARTINO DUEL
+  Webová aplikace, která umožňuje hrát deskovou hru Quartino.
+  Jediný soubor, bez závislostí a bez serveru.
+
+  © 2026 Petr Staněk
+  Všechna práva vyhrazena. Šíření a úpravy jen se souhlasem autora aplikace.
+
+  Autorství se vztahuje na TUTO APLIKACI, tedy na zdrojový kód, uspořádání
+  a výtvarné řešení rozhraní a herní engine.
+
+  NEVZTAHUJE SE NA HRU SAMOTNOU. Deskovou hru Quartino vytvořil Petr Doubek
+  (2018). Autor aplikace si k jejímu návrhu ani k jejímu jménu nenárokuje
+  žádná práva; jméno se tu užívá k označení hry, kterou aplikace zpřístupňuje.
+  Aplikace vznikla se souhlasem autora hry.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="author" content="Petr Staněk">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QUARTINO DUEL</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════════════
+   VÝTVARNÉ ŘEŠENÍ
+   ───────────────────────────────────────────────────────────────────────────
+   Deska Quartina je vypálená do překližky, takže je to v jádru technický
+   výkres. Rozhraní z toho vychází: tenké linky, kóty, popisové pole, písmo
+   s pevnou šířkou znaku.
+
+   Hlavní pravidlo, kterého se drž při jakékoli úpravě: jediné syté barvy
+   v celé aplikaci jsou čtyři barvy kamenů, všechno ostatní je šedé. Díky
+   tomu jde barva na desce vždycky spolehlivě poznat. Kdybys přidal barevné
+   tlačítko, tenhle princip se rozpadne.
+
+   Barvy jsou v CSS proměnných (--paper, --ink, --cut …), takže tmavý režim
+   je jen jiná sada hodnot na kořenovém prvku — nikde se nemusí přebarvovat
+   jednotlivé komponenty.
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root{
+  --paper:#DAD6CC; --paper-2:#CEC9BE; --paper-3:#C2BCB0;
+  --ink:#211F1C; --ink-2:#57524A; --ink-3:#847D71;
+  --cut:#8C8578; --cut-soft:#A9A296;
+  --s-r:#C0342A; --s-y:#DB9F09; --s-g:#3A8540; --s-b:#255193;
+  --hi:#211F1C;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --r:2px;
+}
+[data-theme="dark"]{
+  --paper:#1B1A18; --paper-2:#232220; --paper-3:#2C2A27;
+  --ink:#E8E4DA; --ink-2:#A8A196; --ink-3:#736D63;
+  --cut:#6E685D; --cut-soft:#514C44;
+  --s-r:#D6483C; --s-y:#E9B22B; --s-g:#4E9E54; --s-b:#3A6BB5;
+  --hi:#E8E4DA;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  background:var(--paper); color:var(--ink);
+  font-family:var(--mono); font-size:13px; line-height:1.45;
+  -webkit-font-smoothing:antialiased;
+}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:1px solid var(--cut);border-radius:var(--r);padding:6px 10px}
+button:hover:not(:disabled){background:var(--paper-3)}
+button:disabled{opacity:.35;cursor:not-allowed}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
+.lbl{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+
+/* ── Kostra stránky: hlavička nahoře, deska vlevo, panel vpravo ─────────── */
+.app{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:0;height:100%}
+@media (max-width:900px){.app{grid-template-columns:1fr;height:auto}}
+
+header{
+  grid-column:1/-1;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;
+  padding:10px 16px;border-bottom:1px solid var(--cut);
+}
+.wordmark{font-family:var(--sans);font-weight:600;letter-spacing:.30em;font-size:14px;text-transform:uppercase}
+.sub{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+header .grow{flex:1}
+header button{padding:4px 8px;font-size:11px}
+#btnLang{font-size:12px;letter-spacing:.02em}
+
+/* ── Deska a její rám ───────────────────────────────────────────────────── */
+.stage{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:14px;min-width:0}
+.sheet{position:relative;width:100%;max-width:560px;border:1px solid var(--cut);background:var(--paper-2)}
+.sheet svg{display:block;width:100%;height:auto;touch-action:manipulation}
+/* popisové pole jako na technickém výkresu: partie, tah, fáze, kameny */
+.titleblock{
+  display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--cut);
+}
+.titleblock div{padding:5px 8px;border-right:1px solid var(--cut-soft);min-width:0}
+.titleblock div:last-child{border-right:0}
+.titleblock b{display:block;font-weight:500;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.node{cursor:pointer}
+.node:hover .ring{stroke-width:2.4}
+/* Cokoli, co se kreslí NAD interaktivní pole, musí být pro ukazatel
+   průhledné. SVG nemá z-index: tvar vykreslený později leží nahoře a vyplněný
+   tvar standardně přijímá kliknutí, takže by terč spolkl. Tohle pravidlo tu
+   není teoreticky — průsvitná tečka náhledu přesně takhle jednou znemožnila
+   klikat na prázdná pole. */
+#board .ov,#board .win-arc,#board .hint-ring{pointer-events:none}
+.hint-ring{fill:none;stroke:var(--hi);stroke-width:1.6;stroke-dasharray:3 3;opacity:.85}
+.win-arc{fill:none;stroke-linecap:butt;transition:stroke-width .18s,opacity .18s}
+
+/* ── Zásoba kamenů pod deskou ───────────────────────────────────────────── */
+.supply{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;justify-content:center}
+.chip{
+  display:flex;align-items:center;gap:7px;border:1px solid var(--cut);border-radius:var(--r);
+  padding:5px 9px 5px 6px;background:var(--paper-2);user-select:none;touch-action:none;
+}
+.chip[aria-pressed="true"]{border-color:var(--hi);box-shadow:inset 0 0 0 1px var(--hi)}
+.chip .disc{width:17px;height:17px;border-radius:50%;border:1px solid rgba(0,0,0,.35)}
+.chip .n{font-variant-numeric:tabular-nums;font-size:12px;min-width:14px;text-align:right}
+.chip:disabled .disc{opacity:.3}
+
+/* ── Postranní panel: stojánky, rozbor, průběh, nastavení, statistika ───── */
+aside{border-left:1px solid var(--cut);display:flex;flex-direction:column;min-height:0;overflow:auto}
+@media (max-width:900px){aside{border-left:0;border-top:1px solid var(--cut)}}
+/* Sbalitelné sekce stojí na nativním <details>, ne na vlastním přepínači:
+   funguje klávesnice, čtečky obrazovky i vyhledávání v stránce zadarmo. */
+.sec{border-bottom:1px solid var(--cut-soft)}
+.sec>summary{
+  list-style:none;cursor:pointer;user-select:none;
+  padding:11px 14px;display:flex;align-items:center;gap:7px;
+  font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3);
+}
+.sec>summary::-webkit-details-marker{display:none}
+.sec>summary::before{content:"+";width:9px;text-align:center;font-size:12px;color:var(--cut)}
+.sec[open]>summary::before{content:"\2212"}
+.sec>summary:hover{color:var(--ink);background:var(--paper-2)}
+.sec>summary:focus-visible{outline:2px solid var(--hi);outline-offset:-2px}
+.sec>*:not(summary){padding:0 14px 12px}
+
+.banner{padding:11px 14px;border-bottom:1px solid var(--cut);background:var(--paper-3)}
+.banner .who{font-size:14px;margin-bottom:3px}
+.banner .act{color:var(--ink-2);font-size:12px}
+.banner .row{display:flex;gap:7px;margin-top:9px;flex-wrap:wrap}
+
+.stand{margin-bottom:10px}
+.sec .btnrow,.sec .field,.sec .fairplay{margin-left:0}
+.stand:last-child{margin-bottom:0}
+.stand .head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:5px}
+.pips{display:flex;gap:3px}
+.pip{width:9px;height:9px;border:1px solid var(--cut);border-radius:1px}
+.pip.on{background:var(--ink);border-color:var(--ink)}
+.cards{display:flex;gap:5px;flex-wrap:wrap}
+.card{
+  width:56px;border:1px solid var(--cut);border-radius:var(--r);background:var(--paper-2);
+  padding:2px;position:relative;
+}
+.card.playable{border-color:var(--hi);box-shadow:0 0 0 1px var(--hi);cursor:pointer}
+.card.dim{opacity:.32}
+.card svg{display:block;width:100%;height:auto}
+.card .d{position:absolute;right:2px;top:1px;font-size:9px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.hidden-card{width:56px;height:56px;border:1px dashed var(--cut);border-radius:var(--r);
+  display:grid;place-items:center;color:var(--ink-3);font-size:15px}
+.card.turned{border-color:var(--ink-2)}
+.card .rot{position:absolute;left:2px;top:1px;font-size:9px;color:var(--ink-2);
+  font-variant-numeric:tabular-nums}
+/* Vyložené karty: lícem nahoru, odsazené doprava, jemně šrafované. */
+.playedwrap{display:flex;gap:4px;flex-wrap:wrap;margin-left:14px;padding-left:10px;
+  border-left:1px solid var(--cut)}
+.card.played{width:44px;background:var(--paper-3);border-style:solid;opacity:.9}
+.card.played::after{content:"";position:absolute;inset:0;border-radius:var(--r);
+  background:repeating-linear-gradient(135deg,transparent 0 5px,rgba(0,0,0,.045) 5px 6px);
+  pointer-events:none}
+
+.log{max-height:150px;overflow:auto;font-size:11px;color:var(--ink-2)}
+.log div{padding:1.5px 0;border-bottom:1px dotted var(--cut-soft)}
+.log div:last-child{border-bottom:0}
+.log b{color:var(--ink);font-weight:500}
+
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:11.5px}
+.kv span:nth-child(odd){color:var(--ink-3)}
+.kv span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+
+.field{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:7px}
+.field:last-child{margin-bottom:0}
+.field label{color:var(--ink-2);font-size:11.5px}
+select,input[type=range]{background:var(--paper-2);border:1px solid var(--cut);border-radius:var(--r);padding:3px 5px}
+input[type=range]{padding:0;width:120px}
+.btnrow{display:flex;gap:6px;flex-wrap:wrap}
+.fairplay{margin:10px 0 0;font-size:11px;line-height:1.5;color:var(--ink-3);
+  border-left:2px solid var(--cut);padding-left:8px}
+.linkish{border:0;padding:0;text-decoration:underline;font-size:11px;color:var(--ink-2)}
+.linkish:hover{background:none;color:var(--ink)}
+
+dialog{
+  border:1px solid var(--cut);background:var(--paper);color:var(--ink);
+  border-radius:var(--r);padding:0;max-width:min(640px,92vw);
+}
+dialog::backdrop{background:rgba(20,18,16,.55)}
+dialog .dhead{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--cut)}
+dialog .dbody{padding:14px;max-height:70vh;overflow:auto}
+dialog h3{margin:14px 0 5px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:500}
+dialog h3:first-child{margin-top:0}
+dialog p,dialog li{font-size:12.5px;line-height:1.55;color:var(--ink-2)}
+dialog ul{margin:5px 0;padding-left:18px}
+.tres{font-size:11.5px}
+.tres div{padding:2px 0;border-bottom:1px dotted var(--cut-soft)}
+.tok{color:var(--s-g)}.tbad{color:var(--s-r)}
+
+.toast{
+  position:fixed;left:50%;bottom:22px;transform:translateX(-50%);
+  background:var(--ink);color:var(--paper);padding:8px 16px;border-radius:var(--r);
+  font-size:12px;letter-spacing:.04em;z-index:50;pointer-events:none;
+}
+.ghost{position:fixed;width:26px;height:26px;border-radius:50%;pointer-events:none;z-index:60;
+  border:1px solid rgba(0,0,0,.4);transform:translate(-50%,-50%);opacity:.9}
+@keyframes drop{from{transform:scale(.4);opacity:0}to{transform:scale(1);opacity:1}}
+.dropped{animation:drop .16s ease-out}
+/* Prstenec kolem právě složeného Quartina. Na rozdíl od .flash běhne JEDNOU
+   a dohasne — je to potvrzení hotové akce, ne upozornění na nabídku. */
+@keyframes qring{from{opacity:.95}to{opacity:0}}
+.qring{animation:qring .6s ease-out forwards}
+@keyframes flash{0%,100%{opacity:0}45%{opacity:1}}
+.flash{animation:flash .55s ease-in-out 2}
+/* Dotykový displej: ovládací prvky musí mít aspoň 44 px, jinak se rychlé
+   klepnutí netrefí a člověk musí prst chvíli podržet a mířit pečlivěji.
+   Naměřeno z těchhle pravidel: kámen v zásobě měl na výšku 31 px (padding 10
+   + obsah 19 + rám 2), tlačítko v hlavičce 26 px. Norma je 44 pt u Applu
+   a 48 dp u Materialu.
+
+   Podmíněno pointer:coarse. Na počítači se nemění nic — myš je přesná
+   a zvětšené prvky by tam jen rozházely hustotu rozhraní. */
+@media (pointer:coarse){
+  .chip{min-height:44px}
+  header button{min-height:44px;padding:6px 12px}
+  .sec>summary{min-height:44px}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<!-- Hlídač chyb.
+     Musí být ve VLASTNÍM bloku před hlavním skriptem. Chybu, která vznikne už
+     při vyhodnocování hlavního skriptu (třeba kolize názvu proměnné s
+     vlastností objektu window), totiž nelze zachytit uvnitř téhož skriptu —
+     ten se kvůli ní vůbec nespustí.
+
+     Bez tohohle bloku se taková chyba projeví jen jako prázdná bílá stránka
+     bez jediné stopy. Přesně to se tu jednou stalo kvůli deklaraci
+     const top, protože window.top už existuje. -->
+<script>
+window.addEventListener('error',function(e){
+  var box=document.getElementById('crash');
+  if(!box){box=document.createElement('div');box.id='crash';document.body.appendChild(box);}
+  box.style.cssText='position:fixed;inset:auto 12px 12px 12px;z-index:999;padding:12px 14px;'+
+    'background:#3B1512;color:#FFE9E6;border:1px solid #A4463C;border-radius:2px;'+
+    'font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap';
+  box.textContent='Aplikace se nespustila / The app failed to start.\n'+(e.message||e.error||'?')+
+    (e.filename?'\n'+e.filename+':'+e.lineno:'');
+});
+</script>
+<!-- Tenhle text ZÁMĚRNĚ neprochází tabulkou I18N a je natvrdo dvojjazyčný.
+     Lokalizace běží v JavaScriptu, jenže <noscript> se zobrazí právě tehdy,
+     když žádný JavaScript neběží — klíč v tabulce by tu nikdo nepřeložil. -->
+<noscript><p style="padding:16px;font:14px system-ui">Quartino Duel requires JavaScript.<br>Quartino Duel vyžaduje JavaScript.</p></noscript>
+<div class="app">
+  <header>
+    <span class="wordmark">Quartino Duel</span>
+    <span class="sub" id="editionLbl" data-i18n="edition"></span>
+    <span class="grow"></span>
+    <button id="btnNew" data-i18n="btnNew"></button>
+    <!-- Zpět patří sem, ne do Nastavení. Nastavení je ve výchozím stavu
+         zabalené, takže nejčastější záchranná akce nového hráče byla
+         schovaná — přestože jí render() celou dobu spravoval stav. -->
+    <button id="btnUndo" data-i18n="btnUndo"></button>
+    <button id="btnRules" data-i18n="btnRules"></button>
+    <button id="btnLang" title="Čeština / English"></button>
+    <button id="btnTheme"></button>
+  </header>
+
+  <main class="stage">
+    <div class="sheet">
+      <svg id="board" viewBox="-150 -142 300 284" role="application"
+           data-i18n-aria="boardAria" aria-label="Quartino game board"></svg>
+      <div class="titleblock">
+        <div><span class="lbl" data-i18n="tbGame"></span><b id="tbGame">—</b></div>
+        <div><span class="lbl" data-i18n="tbTurn"></span><b id="tbTurn">—</b></div>
+        <div><span class="lbl" data-i18n="tbPhase"></span><b id="tbPhase">—</b></div>
+        <div><span class="lbl" data-i18n="tbStones"></span><b id="tbStones">—</b></div>
+      </div>
+    </div>
+    <div class="supply" id="supply"></div>
+  </main>
+
+  <aside>
+    <div class="banner">
+      <div class="who" id="bWho">—</div>
+      <div class="act" id="bAct">—</div>
+      <div class="row" id="bRow"></div>
+    </div>
+
+    <details class="sec" data-sec="racks" open><summary data-i18n="h2Racks"></summary>
+      <div id="stands"></div></details>
+
+    <details class="sec" data-sec="analysis" open><summary data-i18n="h2Analysis"></summary>
+      <div class="kv" id="analysis"></div>
+      <div class="btnrow" style="margin-top:9px">
+        <button id="btnHint" data-i18n="btnHint"></button>
+        <button id="btnAnalyse" data-i18n="btnAnalyse"></button>
+      </div>
+      <p class="fairplay"><span data-i18n="fairplay"></span>
+      <button id="btnProve" class="linkish" data-i18n="btnProve"></button></p>
+    </details>
+
+    <details class="sec" data-sec="log"><summary data-i18n="h2Log"></summary>
+      <div class="log" id="log"></div></details>
+
+    <details class="sec" data-sec="settings"><summary data-i18n="h2Settings"></summary>
+      <div class="field"><label for="selMode" data-i18n="lblMode"></label>
+        <select id="selMode">
+          <option value="hva" data-i18n="optHva"></option>
+          <option value="hvh" data-i18n="optHvh"></option>
+          <option value="ava">AI vs AI</option>
+        </select></div>
+      <div class="field"><label for="selPlayers" data-i18n="lblPlayers"></label>
+        <select id="selPlayers"><option>2</option><option>3</option><option>4</option></select></div>
+      <div class="field"><label for="selSeat" data-i18n="lblSeat"></label>
+        <select id="selSeat"></select></div>
+      <div class="field" id="fldProfiles"><label for="chkProfiles" data-i18n="lblProfiles"></label>
+        <input type="checkbox" id="chkProfiles"></div>
+      <div class="field"><label for="rngDepth"><span data-i18n="lblDepth"></span> <b id="lblDepth">4</b></label>
+        <input type="range" id="rngDepth" min="1" max="6" value="4"></div>
+      <div class="field"><label for="rngTime"><span data-i18n="lblTime"></span> <b id="lblTime">1.5 s</b></label>
+        <input type="range" id="rngTime" min="200" max="6000" step="100" value="1500"></div>
+      <div class="field"><label for="rngSamples"><span data-i18n="lblSamples"></span> <b id="lblSamples">4</b></label>
+        <input type="range" id="rngSamples" min="1" max="12" value="4"></div>
+      <div class="field" id="fldRand"><label for="rngRand"><span data-i18n="lblRand"></span> <b id="lblRand">200</b></label>
+        <input type="range" id="rngRand" min="0" max="1200" step="50" value="200"></div>
+      <div class="btnrow" style="margin-top:10px">
+        <button id="btnExport" data-i18n="btnExport"></button>
+        <button id="btnImport" data-i18n="btnImport"></button>
+      </div>
+    </details>
+
+    <details class="sec" data-sec="stats"><summary data-i18n="h2Stats"></summary>
+      <div class="kv" id="stats"></div>
+      <div class="btnrow" style="margin-top:9px"><button id="btnResetStats" data-i18n="btnResetStats"></button></div>
+    </details>
+  </aside>
+</div>
+
+<dialog id="dlg"><div class="dhead"><b id="dlgTitle"></b><button id="dlgClose" data-i18n="btnClose"></button></div>
+  <div class="dbody" id="dlgBody"></div></dialog>
+<input type="file" id="fileIn" accept="application/json" hidden>
+
+<script>
+"use strict";
+/* Quartino Duel — © 2026 Petr Staněk. Všechna práva vyhrazena.
+   Šíření a úpravy jen se souhlasem autora aplikace.
+   Aplikace, ne hra: deskovou hru Quartino vytvořil Petr Doubek (2018)
+   a aplikace vznikla s jeho souhlasem. Podrobnosti v hlavičce souboru. */
+/* ═══════════════════════════════════════════════════════════════════════════
+   QUARTINO DUEL — jak je ten program poskládaný
+   ═══════════════════════════════════════════════════════════════════════════
+
+   Čteš jeden soubor, ve kterém je celá hra: pravidla, umělá inteligence,
+   rozhraní i testy. Nepotřebuje server ani žádnou knihovnu — stačí ho otevřít
+   v prohlížeči. Tenhle úvod je mapa, ať víš, kde co hledat a proč je to tak.
+
+   ── O JAKOU HRU JDE ──────────────────────────────────────────────────────
+   Deska je kolo: uprostřed jedno pole, kolem něj osm dalších. Hráči střídavě
+   pokládají barevné kameny, klidně i na sebe. Každý drží čtyři tajné karty
+   a každá karta předepisuje čtveřici barev na středu a třech sousedních
+   obvodových polích. Kdo takovou čtveřici na desce složí, kartu vyloží.
+   Vyhrává ten, kdo vyloží všechny čtyři.
+
+   ── ROZDĚLENÍ SOUBORU ────────────────────────────────────────────────────
+   Soubor jde odshora dolů od nejobecnějšího k nejkonkrétnějšímu:
+
+     1. JÁDRO PRAVIDEL   Co se smí a co se stane. Neví nic o obrazovce.
+     2. EVALUACE A HLEDÁNÍ  Jak AI vybírá tah.
+     3. ÚLOŽIŠTĚ         Ukládání do prohlížeče.
+     3b. JAZYK           Tabulka všech textů česky i anglicky.
+     4. ROZHRANÍ         Kreslení, kliknutí, tok hry.
+     5. AUTOTEST         Testy, které si můžeš pustit tlačítkem.
+
+   Zásadní je hranice mezi 1 a 4. Jádro pravidel nesmí sáhnout na nic z
+   obrazovky — žádné `document`, žádné kreslení. Díky tomu se dá otestovat
+   samo o sobě a AI ho může volat tisíckrát za vteřinu, aniž by cokoli blikalo.
+   Když budeš něco přidávat, drž tuhle hranici; je to nejcennější vlastnost
+   celého programu.
+
+   ── JAK TEČOU DATA ───────────────────────────────────────────────────────
+   Celý stav hry je JEDEN obyčejný objekt (`s`): kde leží které kameny, kdo je
+   na tahu, co komu zbývá v ruce. Funkce v jádru ten objekt buď čtou, nebo ho
+   mění — nic jiného v programu neexistuje.
+
+   Kolem toho je objekt `UI`, který drží věci, co do pravidel nepatří:
+   rozehraný stav, historii pro krokování zpět, nastavení, co má hráč zrovna
+   vybrané. A jediná funkce `render()`, která podle stavu překreslí obrazovku.
+
+   Smyčka je vždycky stejná a vyplatí se ji držet v hlavě:
+
+       hráč něco udělá  →  změní se stav  →  render()  →  step()
+
+   `render()` nakreslí, co je vidět. `step()` pak hru posune dál: když je na
+   tahu AI, nechá ji přemýšlet; když se čeká na člověka, prostě skončí.
+   Nikde jinde se obrazovka nemění — nikdy neupravuj jeden kousek stránky
+   ručně, vždycky změň stav a zavolej render(). Ušetří ti to celou třídu chyb,
+   kdy obrazovka ukazuje něco jiného, než co ve skutečnosti platí.
+
+   ── PÁR ZVYKLOSTÍ, ABY TĚ NEPŘEKVAPILY ───────────────────────────────────
+   • `s` je vždycky stav hry, `p` číslo hráče, `f` číslo pole, `c` barva.
+   • Barvy jsou čísla 0–3, ne řetězce. Je to rychlejší a dá se s nimi
+     indexovat do polí.
+   • Funkce, které začínají na `draw` nebo `layer`, jen vyrábějí obrázek.
+     Nikdy nemění stav hry.
+   • `T('klic')` vrátí text v právě zvoleném jazyce. Žádný text v kódu
+     nepiš napevno, patří do tabulky v části 3b.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   1. JÁDRO PRAVIDEL
+   ───────────────────────────────────────────────────────────────────────────
+   ČÍSLOVÁNÍ POLÍ
+   Deska je kolo. Pole 0 je střed, pole 1 až 8 jsou obvod po směru hodinových
+   ručiček, jednička nahoře:
+
+                    1
+               8         2
+            7      0        3
+               6         4
+                    5
+
+   OKNO
+   Karta předepisuje střed a TŘI SOUSEDNÍ obvodová pole — třeba (0, 3, 4, 5).
+   Takové čtveřici říkáme okno. Protože se dá kolem dokola posouvat, oken je
+   přesně osm a jsou předpočítaná v poli WINDOWS. Kdykoli se ptáme „vzniklo
+   Quartino?", stačí projít těch osm možností. To je celé jádro hry a je to
+   důvod, proč je všechno ostatní tak rychlé.
+
+   BALÍČEK
+   Karet je 24 a není to náhoda: jsou to všechny způsoby, jak rozmístit čtyři
+   různé barvy na čtyři pozice okna (4 × 3 × 2 × 1 = 24). Balíček se proto
+   negeneruje z tabulky, ale spočítá se — viz DECK níž.
+
+   Tahle část nesmí sáhnout na obrazovku. Žádné `document`, žádné kreslení.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const COLORS=['R','Y','G','B'];
+const CVAR=['--s-r','--s-y','--s-g','--s-b'];
+const NF=9, CENTER=0, PER_COLOR=7, HAND=4, BONUS_AT=4;
+
+const WINDOWS=(()=>{const w=[];for(let r=0;r<8;r++)w.push([0,1+r,1+((r+1)%8),1+((r+2)%8)]);return w;})();
+const DECK=(()=>{const o=[];const p=(rest,acc)=>{if(!rest.length){o.push({c:acc[0],a:[acc[1],acc[2],acc[3]]});return;}
+  for(let i=0;i<rest.length;i++)p(rest.slice(0,i).concat(rest.slice(i+1)),acc.concat(rest[i]));};
+  p([0,1,2,3],[]);return o;})();
+
+/* ───────────────────────────────────────────────────────────────────────────
+   ZÁKAZ NAHLÍŽENÍ DO CIZÍCH KARET
+   ───────────────────────────────────────────────────────────────────────────
+   PROBLÉM
+   Soupeřovy karty jsou tajné, ale celý stav hry je jeden objekt — a v tom
+   objektu ty karty prostě leží. AI, která by je přečetla, by hrála skvěle
+   a nepoctivě. A protože by to nikde nezpůsobilo chybu, nikdo by si toho
+   nemusel všimnout.
+
+   ŘEŠENÍ
+   Slíbit si „nebudu se dívat" nestačí, protože slib nikdo nevymáhá. Místo
+   toho se před každým rozhodováním vyrobí ZAKRYTÝ POHLED — kopie stavu, kde
+   jsou cizí karty nahrazené značkou HIDDEN. Zůstane z nich jen počet, což je
+   informace, kterou u stolu taky vidíš.
+
+   POJISTKA
+   Každé čtení karty jde přes jedinou funkci card(). Když někdo sáhne na
+   zakrytou kartu, funkce vyhodí výjimku. Podvod tedy není jen zakázaný, on
+   technicky nejde: místo tichého podvádění dostaneš hlasitou chybu.
+
+   Tomuhle vzoru se říká „udělej špatný stav nereprezentovatelným" a je to
+   silnější než jakákoli disciplína. Kdykoli budeš mít pravidlo typu „tohle
+   se nesmí", zkus místo připomínky vymyslet konstrukci, ve které to nejde.
+
+   DŮKAZ
+   Autotest předloží AI tutéž pozici s úplně jinou soupeřovou rukou a hlídá,
+   že zahraje identicky — včetně počtu prohledaných pozic.
+   ─────────────────────────────────────────────────────────────────────────── */
+const HIDDEN=-1;
+function card(ci){
+  if(ci===HIDDEN)throw new Error('attempted to read a hidden card');
+  const c=DECK[ci];
+  if(!c)throw new Error('invalid card index: '+ci);
+  return c;
+}
+const isHidden=ci=>ci===HIDDEN;
+function redactFor(s,viewer){
+  const t=clone(s);
+  for(let p=0;p<t.players.length;p++){
+    if(p===viewer)continue;
+    t.players[p].hand=t.players[p].hand.map(()=>HIDDEN);
+  }
+  return t;
+}
+/* Pomůcka pro testy: zůstala v pozici nějaká zakrytá karta? */
+const hasHidden=s=>s.players.some(p=>p.hand.some(isHidden));
+
+function createState(n,rng){
+  const bag=DECK.map((_,i)=>i);
+  for(let i=bag.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[bag[i],bag[j]]=[bag[j],bag[i]];}
+  const players=[];
+  for(let p=0;p<n;p++)players.push({hand:bag.splice(0,HAND),played:[]});
+  return {stacks:Array.from({length:NF},()=>[]),supply:[PER_COLOR,PER_COLOR,PER_COLOR,PER_COLOR],
+    players,turn:0,phase:'turnStart',toPlace:0,turnBudget:0,barvaClaimed:false,sloupecCleared:0,
+    quartinosThisTurn:0,winner:null};
+}
+const clone=s=>({stacks:s.stacks.map(a=>a.slice()),supply:s.supply.slice(),
+  players:s.players.map(p=>({hand:p.hand.slice(),played:p.played.slice()})),
+  turn:s.turn,phase:s.phase,toPlace:s.toPlace,turnBudget:s.turnBudget,barvaClaimed:s.barvaClaimed,
+  sloupecCleared:s.sloupecCleared,quartinosThisTurn:s.quartinosThisTurn,winner:s.winner});
+
+const topStone=(s,f)=>s.stacks[f].length?s.stacks[f][s.stacks[f].length-1]:-1;
+function colorCount(s,c){let n=0;for(let f=0;f<NF;f++){const st=s.stacks[f];
+  for(let k=0;k<st.length;k++)if(st[k]===c)n++;}return n;}
+const stonesOnBoard=s=>s.stacks.reduce((a,b)=>a+b.length,0);
+const supplyEmpty=s=>s.supply.every(n=>n===0);
+
+/* Pozor: Barva počítá i ZAKRYTÉ kameny, ne jen ty vrchní. Pravidla to
+   zdůrazňují a je to snadné přehlédnout — proto se prochází celé sloupce. */
+const barvaAvailable=s=>[0,1,2,3].some(c=>colorCount(s,c)>=BONUS_AT);
+const barvaColors=s=>[0,1,2,3].filter(c=>colorCount(s,c)>=BONUS_AT);
+const sloupecFields=s=>{const o=[];for(let f=0;f<NF;f++)if(s.stacks[f].length>=BONUS_AT)o.push(f);return o;};
+
+/* Začátek tahu: udělí hráči kameny navíc podle dvou pravidel.
+ *
+ * Pravidla říkají „vyhodnoťte Barvu a NÁSLEDNĚ Sloupec" a to pořadí je
+ * podstatné. Sloupec kameny z desky odebírá, takže kdyby se vyhodnocoval
+ * první, mohl by Barvu zrušit dřív, než na ni dojde řada.
+ *
+ * Vrací přehled toho, co se stalo, aby to rozhraní mohlo ohlásit hráči. */
+function beginTurn(s,claimBarva){
+  let budget=1;
+  const barvaOK=barvaAvailable(s);
+  s.barvaClaimed=!!(claimBarva&&barvaOK);
+  if(s.barvaClaimed)budget++;
+  const sl=sloupecFields(s);
+  s.sloupecCleared=sl.length;
+  if(sl.length){for(const f of sl){for(const c of s.stacks[f])s.supply[c]++;s.stacks[f]=[];}budget++;}
+  s.toPlace=budget;s.turnBudget=budget;s.quartinosThisTurn=0;s.phase='place';
+  return {barvaOffered:barvaOK,barvaClaimed:s.barvaClaimed,sloupec:sl,budget};
+}
+function legalPlacements(s){if(s.phase!=='place')return[];const o=[];
+  for(let c=0;c<4;c++){if(s.supply[c]<=0)continue;for(let f=0;f<NF;f++)o.push({f,c});}return o;}
+function place(s,f,c){
+  if(s.phase!=='place')throw new Error('not in the placement phase');
+  if(s.toPlace<=0)throw new Error('no stones left to place this turn');
+  if(s.supply[c]<=0)throw new Error('that color is out of supply');
+  s.stacks[f].push(c);s.supply[c]--;s.toPlace--;
+  if(s.toPlace===0||supplyEmpty(s)){s.toPlace=0;s.phase='resolve';}
+}
+/* Co když dojdou kameny uprostřed pokládání?
+ *
+ * Pravidla to neřeší, protože fyzicky to skoro nejde. Malý důkaz: na devíti
+ * polích se vejde nejvýš 3 × 9 = 27 kamenů, aniž by někde vznikl sloupec
+ * čtyř. Kamenů je ale 28 — takže jakmile jsou všechny na desce, nutně někde
+ * sloupec je a příští tah ho pravidlo Sloupec povinně odstraní a kameny
+ * vrátí. Trvalé zaseknutí tedy nehrozí.
+ *
+ * Zbývá jediný případ: hráč má položit tři kameny a zásoba se vyprázdní po
+ * prvním. Nedopoložené kameny propadnou a tah pokračuje dál. Bez tohohle
+ * ošetření by se hra zacyklila — a v náhodných simulacích se to opravdu
+ * dvakrát ze tří tisíc partií stalo. */
+function forfeitIfNoStones(s){
+  if(s.phase==='place'&&supplyEmpty(s)){s.toPlace=0;s.phase='resolve';return true;}return false;}
+
+function windowDistance(s,card,w){const W=WINDOWS[w];let d=0;
+  if(topStone(s,W[0])!==card.c)d++;
+  for(let k=0;k<3;k++)if(topStone(s,W[1+k])!==card.a[k])d++;
+  return d;}
+function cardDistance(s,ci){const k=card(ci);let b=4;
+  for(let w=0;w<8;w++){const d=windowDistance(s,k,w);if(d<b)b=d;}return b;}
+function findQuartinos(s,p){const o=[];
+  for(const ci of s.players[p].hand){const k=card(ci);
+    for(let w=0;w<8;w++)if(windowDistance(s,k,w)===0)o.push({card:ci,win:w});}
+  return o;}
+function playQuartino(s,p,ci,w){
+  const pl=s.players[p],i=pl.hand.indexOf(ci);
+  if(i<0||windowDistance(s,card(ci),w)!==0)throw new Error('invalid Quartino');
+  for(const f of WINDOWS[w]){const c=s.stacks[f].pop();s.supply[c]++;}
+  pl.hand.splice(i,1);pl.played.push(ci);s.quartinosThisTurn++;
+  if(pl.played.length>=HAND){s.winner=p;s.phase='over';}
+  else{s.toPlace=1;s.turnBudget=1;s.phase='place';}
+}
+function endTurn(s){if(s.phase==='over')return;
+  s.turn=(s.turn+1)%s.players.length;s.phase='turnStart';s.toPlace=0;s.turnBudget=0;
+  s.barvaClaimed=false;s.sloupecCleared=0;s.quartinosThisTurn=0;}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   2. EVALUACE A HLEDÁNÍ — jak AI vybírá tah
+   ───────────────────────────────────────────────────────────────────────────
+   Jestli jsi ještě nikdy nepsal herní AI, čti tuhle část odshora; staví se
+   ve čtyřech krocích na sobě.
+
+   KROK 1 — OHODNOTIT POZICI  (funkce evaluate)
+   Potřebujeme umět říct, jak dobrá je daná pozice, jedním číslem. Kladné =
+   dobré pro nás, záporné = dobré pro soupeře. Přesně to nejde spočítat, tak
+   se odhaduje: sečtou se věci, na kterých záleží (jak blízko mám k dokončení
+   karet, kolik jich už mám vyložených), a odečte se totéž za soupeře.
+
+   Tady hra hodně pomáhá. Protože se smí pokládat na sebe, každé nesedící
+   pole se vždycky opraví právě jedním kamenem — nikdy víc. „Vzdálenost"
+   karty je tedy prostě počet nesedících polí, číslo 0 až 4, a spočítá se
+   bez jakéhokoli hledání. To je jádro celé evaluace.
+
+   KROK 2 — DÍVAT SE DOPŘEDU  (funkce search, algoritmus minimax)
+   Ohodnotit pozici nestačí, protože soupeř taky táhne. Rozehrajeme proto
+   strom: já zkusím tah, soupeř na něj nejlíp odpoví, já na to zas… a listy
+   ohodnotíme. Ve svých tazích bereme maximum, v soupeřových minimum —
+   předpokládáme, že soupeř hraje co nejlíp. Tomu se říká minimax.
+
+   KROK 3 — NEPROHLEDÁVAT ZBYTEČNOSTI  (ořezávání alfa-beta)
+   Strom roste strašně rychle. Alfa-beta je trik, jak velkou část přeskočit,
+   aniž by se změnil výsledek: jakmile jedna odpověď soupeře stačí, aby byl
+   tah pro mě horší než něco, co už mám jistého, nemá smysl zkoumat jeho
+   zbylé odpovědi — ten tah stejně nezahraju. Alfa a beta jsou hranice, mezi
+   kterými se výsledek ještě může pohybovat.
+
+   KROK 4 — DOPLNIT NEZNÁMÉ KARTY  (determinizace, metoda PIMC)
+   Minimax potřebuje konkrétní pozici, jenže soupeřovu ruku neznáme. Rozdáme
+   mu tedy náhodnou věrohodnou ruku ze zbytku balíčku, hledání pustíme na
+   tomhle „co kdyby", zopakujeme to několikrát s jinými kartami a výsledky
+   sečteme. Tomu se říká PIMC.
+
+   Uvnitř jednoho takového světa se obě strany hodnotí STEJNÝM vzorcem. To je
+   důležité: dřív měl kód pro soupeře jiný vzorec a soupeř ve stromu jen
+   škodil místo aby si stavěl vlastní karty — a hlubší hledání pak hrálo hůř
+   než mělčí.
+
+   PROČ SE POČÍTÁ PO KAMENECH, NE PO TAZÍCH
+   Jeden tah může mít až tři kameny a k tomu řetěz Quartin, takže by měl
+   desítky tisíc variant. Uzel stromu je proto JEDEN položený kámen a hráč na
+   tahu se mezi uzly nemusí měnit. Je to stejný trik jako vícenásobný skok
+   v dámě.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const CARD_VALUE=[4000,900,200,40,6];
+/* ZMĚŘENO A VRÁCENO ZPĚT — nezkoušej znovu bez nových dat.
+ *
+ * Váhy v evaluaci vypadají jako místo, kde se dá snadno přidat „chytrost".
+ * Dvakrát jsem to zkusil, obojí znělo rozumně a obojí selhalo:
+ *
+ *   1. Progresivní cena vyložených karet (výhra je práh, ne součet) plus
+ *      faktor naléhavosti, když se soupeř blíží ke čtvrté kartě.
+ *      Výsledek: 27–23 z 50 partií, tedy 54 % ±14 p.b. — od šumu k nerozeznání.
+ *
+ *   2. Zesílení LATENT_RISK z 1,6 na 8. Diagnostikovanou vadu to opravdu
+ *      opravilo — blokování živé hrozby vyskočilo z 11/24 na 19/24 pozic.
+ *      Jenže partie: 7–17 z 24, tedy 29 % ±18 p.b. — měřitelně HORŠÍ.
+ *
+ * Poučení o hře: v Quartinu závod poráží blokování. Kdo odpovídá na každou
+ * hrozbu, přestane stavět vlastní karty a prohraje na tempo.
+ *
+ * Poučení o programování: intuice o vahách je nespolehlivá. Změř to. Skript
+ * duel.js na to je. A když vyjde záporný výsledek, zapiš ho do kódu — jinak
+ * ho za půl roku někdo zkusí znovu. */
+const PLAYED_CARD=12000;
+const WIN_SCORE=1e7, CENTER_GATE=260;
+const BARVA_TEMPO=130, SLOUPEC_TEMPO=90, SECOND_BEST=.35;
+const LATENT_RISK=1.6, MAX_CAND=26, OPP_EST_W=.85;
+
+function twoBest(s,ci){const k=card(ci);let d1=5,d2=5;
+  for(let w=0;w<8;w++){const d=windowDistance(s,k,w);
+    if(d<d1){d2=d1;d1=d;}else if(d<d2)d2=d;}
+  return [d1,d2];}
+function oppCandidates(s,me){const ex=new Set(s.players[me].hand);
+  for(const p of s.players)for(const ci of p.played)ex.add(ci);
+  const o=[];for(let ci=0;ci<24;ci++)if(!ex.has(ci))o.push(ci);return o;}
+function playerValue(s,p){
+  let v=PLAYED_CARD*s.players[p].played.length;
+  for(const ci of s.players[p].hand){const[d1,d2]=twoBest(s,ci);
+    v+=CARD_VALUE[d1]+SECOND_BEST*CARD_VALUE[d2];
+    if(topStone(s,CENTER)===card(ci).c)v+=CENTER_GATE;}
+  return v;}
+/* Riziko rozehraných sestav.
+ *
+ * Determinizace rozdá soupeři jen jednu možnou ruku, takže konkrétní hrozbu
+ * často „nevidí". Nezávisle na tom ale platí, že nechat na desce sestavu,
+ * kterou lze jedním kamenem dokončit, je samo o sobě špatně — je to tip č. 1
+ * z papírového návodu ke hře. Počítají se karty, které nedržím a nejsou
+ * vyložené, tedy ty, které někdo mít může. */
+function latentRisk(s,me){
+  const known=new Set(s.players[me].hand);
+  for(const p of s.players){for(const ci of p.hand)if(!isHidden(ci))known.add(ci);
+    for(const ci of p.played)known.add(ci);}
+  let unseen=0,risk=0;
+  for(let ci=0;ci<24;ci++){if(known.has(ci))continue;unseen++;
+    const[d1]=twoBest(s,ci);if(d1<=1)risk+=CARD_VALUE[d1];}
+  if(!unseen)return 0;
+  let held=0;for(let p=0;p<s.players.length;p++)if(p!==me)held+=s.players[p].hand.length;
+  return LATENT_RISK*(held/unseen)*risk;}
+function evaluate(s,me){
+  if(s.winner!==null)return s.winner===me?WIN_SCORE:-WIN_SCORE;
+  let sc=playerValue(s,me);
+  for(let p=0;p<s.players.length;p++)if(p!==me)sc-=playerValue(s,p);
+  sc-=latentRisk(s,me);
+  const mv=s.turn===me?1:-1;
+  if(barvaAvailable(s))sc+=mv*BARVA_TEMPO;
+  if(sloupecFields(s).length)sc+=mv*SLOUPEC_TEMPO;
+  return sc;}
+
+/**
+ * Které tahy má vůbec smysl zkoumat.
+ *
+ * Možností je 9 polí × 4 barvy = 36, jenže drtivá většina nic nedělá. Kdyby
+ * se prohledávaly všechny, strom by byl 36× širší v každém patře a hloubka
+ * by se nedala uhrát. Bereme proto jen tahy, které mají důvod: dotahují
+ * některou moji kartu, blokují soupeřovu hrozbu, nebo se perou o střed.
+ *
+ * Hrozby se schválně NEČTOU ze stavu, ale předávají parametrem. Kdyby se
+ * četly, sáhla by tahle funkce do cizí ruky a AI by podváděla.
+ */
+function candidateMoves(s,me,threatCards){
+  const seen=new Set(),out=[];
+  const add=(f,c,prio)=>{if(s.supply[c]<=0)return;const k=f*4+c;
+    if(seen.has(k))return;seen.add(k);out.push({f,c,prio});};
+  /* Práh musí být RELATIVNÍ k nejlepšímu oknu dané karty.
+     Absolutní práh typu „ber jen okna do vzdálenosti 2" tu nefunguje: na
+     skoro prázdné desce je každé okno vzdálené 4 a nevygeneroval by se
+     vůbec žádný tah. Tuhle chybu jsem v kódu skutečně měl — AI pak na
+     začátku partie uměla jen stavět věž na středu. */
+  for(const ci of s.players[me].hand){
+    const k=card(ci),ds=[];
+    for(let w=0;w<8;w++)ds.push(windowDistance(s,k,w));
+    const lim=Math.min(Math.min.apply(null,ds)+1,4);
+    for(let w=0;w<8;w++){if(ds[w]>lim)continue;
+      const W=WINDOWS[w],need=[k.c,k.a[0],k.a[1],k.a[2]];
+      for(let i=0;i<4;i++)if(topStone(s,W[i])!==need[i])add(W[i],need[i],1000-ds[w]*100);}}
+  const cands=(threatCards&&threatCards.length)?threatCards:oppCandidates(s,me);
+  for(const ci of cands){const k=card(ci);
+    for(let w=0;w<8;w++){if(windowDistance(s,k,w)!==1)continue;
+      const W=WINDOWS[w],need=[k.c,k.a[0],k.a[1],k.a[2]];
+      for(let i=0;i<4;i++){if(topStone(s,W[i])===need[i])continue;
+        for(let c=0;c<4;c++)if(c!==need[i])add(W[i],c,700);}}}
+  /* Střed se přidává vždycky. Leží ve všech osmi oknech, takže je to jediné
+     pole, jehož obsazení ovlivní úplně každou kartu — svoji i soupeřovu. */
+  for(let c=0;c<4;c++)add(CENTER,c,500);
+  if(!out.length)return legalPlacements(s).map(m=>({...m,prio:0}));
+  out.sort((a,b)=>b.prio-a.prio);
+  return out.length>MAX_CAND?out.slice(0,MAX_CAND):out;}
+
+const wantsBarva=(s,p)=>{let b=5;for(const ci of s.players[p].hand)b=Math.min(b,cardDistance(s,ci));return b>=2;};
+function bestQuartino(s,p,list){let best=null,bs=-Infinity;
+  for(const q of list){const t=clone(s);playQuartino(t,p,q.card,q.win);
+    const v=evaluate(t,p);if(v>bs){bs=v;best=q;}}
+  return best;}
+function advance(s){let g=0;
+  while(s.phase!=='place'&&s.phase!=='over'&&g++<64){
+    if(s.phase==='resolve'){
+      const q=findQuartinos(s,s.turn);
+      if(q.length){const pk=q.length===1?q[0]:bestQuartino(s,s.turn,q);playQuartino(s,s.turn,pk.card,pk.win);}
+      else endTurn(s);
+    }else{beginTurn(s,wantsBarva(s,s.turn));forfeitIfNoStones(s);}}}
+
+/* ── Zobristův hash a transpoziční tabulka ────────────────────────────────
+   K téže pozici se dá dojít různým pořadím tahů. Bez pojistky bychom ji
+   prohledávali znovu a znovu. Tabulka si proto pamatuje, co už jsme spočítali.
+
+   Aby se dala pozice použít jako klíč, potřebujeme z ní udělat číslo. Zobrist
+   na to jde chytře: každé myslitelné „něco je někde" (barva × pole × patro)
+   dostane na začátku náhodné číslo a hash pozice je jejich XOR. Výhoda XORu
+   je, že se dá vzít zpátky — přidání a odebrání téhož kamene se vyruší.
+
+   Pozor, hash není důkaz shody: dvě různé pozice můžou teoreticky vyjít
+   stejně. Při 32 bitech je to natolik nepravděpodobné, že se s tím u herních
+   enginů žije. */
+const MAXH=16;
+const Z=(()=>{let x=0x9E3779B9;
+  const r=()=>{x^=x<<13;x>>>=0;x^=x>>17;x^=x<<5;x>>>=0;return x;};
+  const b=[];for(let f=0;f<NF;f++){b[f]=[];for(let h=0;h<MAXH;h++){b[f][h]=[];
+    for(let c=0;c<4;c++)b[f][h][c]=r();}}
+  const turn=[r(),r(),r(),r()],tp=[r(),r(),r(),r()],pl=[];
+  for(let p=0;p<4;p++)pl[p]=DECK.map(()=>r());
+  return {b,turn,tp,pl};})();
+function zhash(s){let h=Z.turn[s.turn]^Z.tp[Math.min(3,s.toPlace)];
+  for(let f=0;f<NF;f++){const st=s.stacks[f];
+    for(let k=0;k<st.length&&k<MAXH;k++)h=(h^Z.b[f][k][st[k]])>>>0;}
+  for(let p=0;p<s.players.length;p++)for(const ci of s.players[p].played)h=(h^Z.pl[p][ci])>>>0;
+  return h>>>0;}
+
+const EXACT=0,LOWER=1,UPPER=2;
+function search(s,me,depth,alpha,beta,ply,ctx){
+  if(ctx.stop())throw{timeout:true};
+  ctx.nodes++;
+  advance(s);
+  if(s.winner!==null)return s.winner===me?WIN_SCORE-ply:-WIN_SCORE+ply;
+  if(depth<=0)return evaluate(s,me);
+  const key=zhash(s),hit=ctx.tt.get(key);let ttm=null;
+  if(hit&&hit.depth>=depth){
+    if(hit.flag===EXACT)return hit.score;
+    if(hit.flag===LOWER&&hit.score>alpha)alpha=hit.score;
+    else if(hit.flag===UPPER&&hit.score<beta)beta=hit.score;
+    if(alpha>=beta)return hit.score;}
+  if(hit)ttm=hit.move;
+  const maxing=s.turn===me,kil=ctx.killers[ply];
+  const threats=[];
+  for(let p=0;p<s.players.length;p++)if(p!==s.turn)threats.push(...s.players[p].hand);
+  const moves=candidateMoves(s,s.turn,threats).slice().sort((a,b)=>{
+    const A=(ttm&&a.f===ttm.f&&a.c===ttm.c?1e6:0)+(kil&&a.f===kil.f&&a.c===kil.c?5e5:0)+a.prio;
+    const B=(ttm&&b.f===ttm.f&&b.c===ttm.c?1e6:0)+(kil&&b.f===kil.f&&b.c===kil.c?5e5:0)+b.prio;
+    return B-A;});
+  const a0=alpha;let best=maxing?-Infinity:Infinity,bm=null;
+  for(const m of moves){
+    const t=clone(s);place(t,m.f,m.c);
+    const v=search(t,me,depth-1,alpha,beta,ply+1,ctx);
+    if(maxing){if(v>best){best=v;bm=m;}if(best>alpha)alpha=best;}
+    else{if(v<best){best=v;bm=m;}if(best<beta)beta=best;}
+    if(alpha>=beta){ctx.killers[ply]=m;break;}}
+  if(!isFinite(best))return evaluate(s,me);
+  ctx.tt.set(key,{depth,score:best,flag:best<=a0?UPPER:(best>=beta?LOWER:EXACT),move:bm});
+  return best;}
+
+function determinize(s,me,rng){
+  const t=clone(s),pool=oppCandidates(s,me);
+  for(let i=pool.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];}
+  let k=0;
+  for(let p=0;p<t.players.length;p++){if(p===me)continue;
+    const n=t.players[p].hand.length;t.players[p].hand=pool.slice(k,k+n);k+=n;}
+  return t;}
+
+function chooseMove(sTrue,me,opts={}){
+  const maxDepth=opts.depth??4,timeMs=opts.timeMs??1500;
+  const randomness=opts.randomness??0,rng=opts.rng??Math.random;
+  const samples=Math.max(1,opts.samples??4);
+  const t0=Date.now(),deadline=()=>Date.now()-t0>timeMs;
+
+  /* HRANICE POCTIVOSTI. Od tohoto řádku dál AI se skutečným stavem nepracuje.
+     Vidí jen zakrytý pohled: vlastní karty, desku, zásobu, vyložené karty
+     všech a POČET karet v cizích stojáncích. Skutečné cizí karty se do kódu
+     níž nedostanou. Kdybys sem přidával novou funkci, předávej jí view,
+     nikdy sTrue. */
+  const view=redactFor(sTrue,me);
+  const pool=oppCandidates(view,me);
+
+  let moves=null,total=null,nodes=0,deepest=0,used=0;
+  for(let sm=0;sm<samples&&!deadline();sm++){
+    /* Jeden vzorek: soupeři se rozdá věrohodná ruka ze zbytku balíčku. */
+    const world=determinize(view,me,rng);
+    advance(world);
+    if(world.phase!=='place')return null;
+    if(!moves){
+      /* Kandidáti se počítají z celého zbytku balíčku, ne z uhodnuté ruky.
+         Musí totiž vyjít stejný seznam u všech vzorků, jinak by nešlo
+         výsledky sečíst — sčítali bychom jablka s hruškami. */
+      moves=candidateMoves(world,me,pool);
+      total=new Map(moves.map(m=>[m.f*4+m.c,{f:m.f,c:m.c,sum:0,n:0}]));
+    }
+    /* ROZPOČET SE KRÁJÍ PO VZORCÍCH — nespojuj to zpátky do jedné uzávěrky.
+     *
+     * Dřív měly prohlubování i smyčka přes vzorky společné `deadline()`. Znělo
+     * to úsporně a byla to past: jakmile se hledání pustilo do patra, které se
+     * do rozpočtu nevešlo, výjimka ho utnula, čas byl pryč a podmínka smyčky
+     * `!deadline()` zbylé vzorky rovnou zahodila.
+     *
+     * ZMĚŘENO na dvanácti pozicích při 1500 ms a samples=4:
+     *
+     *     strop hloubky 4  →  dosažená hloubka 4,00  |  vzorků 3,42
+     *     strop hloubky 6  →  dosažená hloubka 4,00  |  vzorků 1,00
+     *
+     * Tedy: zvýšení hloubky nepřineslo ANI JEDNO patro navíc a přitom sebralo
+     * skoro celé průměrování přes soupeřovy možné ruky. U hry se skrytou
+     * informací je to čistá ztráta — hlouběji prohledaný jeden dohad je horší
+     * než mělčeji prohledané čtyři.
+     *
+     * Krajíc je absolutní mez od t0, ne odpočet. Vzorek, který skončí dřív,
+     * tím svůj zbytek přelije do dalšího a nic nepropadne. Poslední krajíc
+     * vychází přesně na `deadline()`, takže se celkový rozpočet nemění.
+     *
+     * TÁŽ MĚŘENÍ PO OPRAVĚ:
+     *
+     *     strop hloubky 4  →  dosažená hloubka 3,92  |  vzorků 4,00
+     *     strop hloubky 6  →  dosažená hloubka 3,92  |  vzorků 4,00
+     *
+     * Pevný krajíc stojí 0,08 patra (jedna pozice z dvanácti nestihne čtvrté
+     * patro ve svém dílu) a vrací 0,58 vzorku. Hlavní přínos ale není v těch
+     * číslech: strop hloubky přestal shazovat vzorkování, takže se z obou
+     * posuvníků staly nezávislé ovladače. Vyšší hloubka teď jen plynule
+     * nedojede místo aby tiše zahodila skrytou informaci. */
+    const cut=t0+Math.round(timeMs*(sm+1)/samples);
+    const ctx={nodes:0,tt:new Map(),killers:[],stop:()=>Date.now()>cut||deadline()};
+    let order=moves.slice(),last=null;
+    for(let d=1;d<=maxDepth;d++){
+      const round=[];
+      try{
+        for(const m of order){const t=clone(world);place(t,m.f,m.c);
+          round.push({...m,score:search(t,me,d-1,-Infinity,Infinity,1,ctx)});}
+      }catch(e){if(!e.timeout)throw e;break;}
+      round.sort((a,b)=>b.score-a.score);order=round;last=round;
+      if(d>deepest)deepest=d;}
+    nodes+=ctx.nodes;used++;
+    if(last)for(const m of last){const e=total.get(m.f*4+m.c);if(e){e.sum+=m.score;e.n++;}}}
+  if(!moves)return null;
+  const scored=[...total.values()].filter(e=>e.n>0)
+    .map(e=>({f:e.f,c:e.c,score:e.sum/e.n})).sort((a,b)=>b.score-a.score);
+  if(!scored.length){const fb=moves[0]??legalPlacements(view)[0];
+    return fb?{move:{f:fb.f,c:fb.c},score:0,depth:0,nodes,ms:Date.now()-t0,candidates:[],samples:used}:null;}
+  let pick=scored[0];
+  if(randomness>0){const pool=scored.filter(m=>scored[0].score-m.score<=randomness);
+    pick=pool[Math.floor(rng()*pool.length)];}
+  return {move:{f:pick.f,c:pick.c},score:pick.score,depth:deepest,nodes,
+    ms:Date.now()-t0,candidates:scored.slice(0,6),considered:moves.length,samples:used};}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   3. ÚLOŽIŠTĚ
+   ───────────────────────────────────────────────────────────────────────────
+   Prohlížeč nabízí localStorage — jednoduchou schránku, která přežije zavření
+   stránky. Není ale vždy k dispozici: v anonymním okně nebo v přísném
+   sandboxu vyhodí výjimku hned při zápisu.
+
+   Proto se na ni nikde nespoléháme. Obal Store si při startu ověří, jestli
+   funguje, a když ne, tiše přepne na obyčejný objekt v paměti. Hra pak jen
+   zapomene nastavení po zavření karty, což je mnohem lepší než spadnout.
+
+   Obecné pravidlo: co může selhat mimo tvůj kód (úložiště, síť, soubor),
+   ošetři tak, aby aplikace fungovala dál v omezeném režimu.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const Store=(()=>{const mem={};let ok=true;
+  try{localStorage.setItem('__q','1');localStorage.removeItem('__q');}catch(e){ok=false;}
+  return {
+    get(k,d){try{const v=ok?localStorage.getItem(k):mem[k];return v==null?d:JSON.parse(v);}catch(e){return d;}},
+    set(k,v){try{const s=JSON.stringify(v);if(ok)localStorage.setItem(k,s);else mem[k]=s;}catch(e){}},
+    available:ok};})();
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   3b. JAZYK
+   ───────────────────────────────────────────────────────────────────────────
+   Jeden soubor obsluhuje češtinu i angličtinu. Původně to byly soubory dva,
+   ale to je past: první oprava, kterou promítneš jen do jednoho, je začátek
+   rozjezdu. Každý text proto leží tady, jednou pod klíčem a dvakrát přeložený.
+
+   JAK TO POUŽÍT
+   Text v kódu nikdy nepiš napevno, volej T('klic'). Když text potřebuje
+   doplnit hodnotu, je v tabulce místo řetězce funkce:
+
+       lgWins: w => `${w} vyhrál.`      volá se jako   T('lgWins','Hráč 2')
+
+   Statické popisky v HTML se v kódu neřeší vůbec: element dostane atribut
+   data-i18n s klíčem a funkce applyStaticText() ho vyplní. Při přepnutí
+   jazyka se zavolá znovu.
+
+   POJISTKY
+   Chybějící klíč se vypíše v lomených závorkách, ne jako prázdno, takže je
+   chybu vidět. A autotest kontroluje, že obě tabulky mají shodné klíče,
+   shodné typy i shodný počet parametrů — nemůže se tedy stát, že přidáš
+   text jen do jednoho jazyka.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const I18N={
+en:{
+  lang:'English', flag:'\uD83C\uDDEC\uD83C\uDDE7', langNext:'Čeština', flagNext:'\uD83C\uDDE8\uD83C\uDDFF',
+  colors:['Red','Yellow','Green','Blue'],
+  edition:'24 cards · 28 stones · 9 fields',
+  btnRules:'Rules', themeDark:'Dark mode', themeLight:'Light mode',
+  tbGame:'Game', tbTurn:'Turn', tbPhase:'Phase', tbStones:'Stones',
+  h2Racks:'Racks', h2Analysis:'Analysis', h2Log:'Move log', h2Settings:'Settings', h2Stats:'Statistics',
+  btnHint:'Suggest a move', btnAnalyse:'Analyze position', btnProve:'Verify with the self-test',
+  fairplay:'The AI cannot see your cards. It knows only the board, the supply, the played cards and how many cards sit in your rack — the rest it has to guess.',
+  lblMode:'Mode', optHva:'Human vs AI', optHvh:'All human', optAva:'AI vs AI',
+  lblPlayers:'Players', lblSeat:'Your position', seatRandom:'Random',
+  lblProfiles:'Varied opponents',
+  replayTitle:'Replay', replayAt:(k,n)=>`move ${k} of ${n}`,
+  replayStart:'To the start', replayBack:'One move back',
+  replayFwd:'One move forward', replayEnd:'Back to the end',
+  pfFocused:'Focused', pfDistracted:'Distracted', pfAbsent:'Absent-minded',
+  seatNth:n=>['','1st','2nd','3rd','4th'][n]||n+'th',
+  lgStarts:w=>`${w} starts.`,
+  confirmNew:'Start a new game? The one in progress will be lost.',
+  lblDepth:'Depth', lblTime:'Time per move', lblSamples:'Hand samples', lblRand:'Randomness',
+  randOff:'off',
+  btnNew:'New game', btnUndo:'Undo', btnExport:'Save to file', btnImport:'Load',
+  btnResetStats:'Reset', btnClose:'Close',
+  boardLegend:'BOARD 9 FIELDS · CENTER + 8 OUTER · 8 ROTATIONS',
+  boardAria:'Quartino game board',
+  center:'center', field:n=>'field '+n, aField:f=>'Field '+(f===0?'center':f),
+  player:n=>'Player '+n,
+  phOver:'over', phBonus:'Color Bonus?', phQuartino:'Quartino',
+  phPlacing:(left,total)=>`placing ${total-left+1} of ${total}`, phResolving:'resolving',
+  gameOver:'Game over', winnerLine:w=>`${w} played a fourth card and wins.`,
+  bonusPrompt:c=>`Four stones of one color are on the board (${c}). Claim the Color Bonus and place an extra stone?`,
+  bonusClaim:'Claim Color Bonus', bonusSkip:'Skip it',
+  quartinoOne:'One of your combinations is on the board. Call Quartino by clicking the card.',
+  quartinoMany:n=>`${n} of your combinations are on the board. Pick a card.`,
+  dontCall:"Don't call, end turn",
+  toPlace:n=>`Stones to place: ${n}`,
+  bonusTag:'Color Bonus (extra stone)', columnTag:n=>`Column Clear ×${n} (to supply)`,
+  selected:c=>`${c} selected`, pickColorOrField:'pick a color, or tap a marked field',
+  pickColor:'pick a color', thinking:'thinking…',
+  hintRotate:'tip: tap one of your cards to turn it and project it onto the board',
+  cardTitleCall:'Call Quartino', cardTitleRotate:d=>`Stones missing: ${d} · tap to rotate`,
+  cardPlayed:'Played', noCards:'no cards',
+  aYourCards:'Your cards (stones)', aStones:'Stones on board', aBonus:'Color Bonus available',
+  aColumns:'Columns of 4+', aNo:'no', aRotation:'Card rotation', aWindow:w=>'window '+w,
+  aMissing:'Missing', aComplete:'nothing — it is complete', aRecommended:'Recommended',
+  aScore:'Score',
+  evalLegend:'Evaluation symbol, from the perspective of the player to move: = level, ± slightly better, +- clearly better; ∓ and -+ the same the other way round',
+  aDepthSamples:'Depth / samples', aPositions:'Positions · time', aOther:'Other moves',
+  sGames:'Games played', sWins:n=>`Wins, player ${n}`, sTurns:'Turns per game',
+  sSaving:'Saving', sMemory:'memory only',
+  lgColumn:f=>`Column Clear on ${f} — stones returned to the supply.`,
+  lgBonus:'Color Bonus claimed.',
+  lgPlaced:(who,col,fld)=>`${who}: ${col} on ${fld}.`,
+  lgQuartino:(who,n)=>`Quartino! ${who} plays a card (${n}/4).`,
+  lgNotCalled:'Quartino not called, turn ends.',
+  lgWins:w=>`${w} wins.`, lgNewGame:(n,p)=>`New game #${n}, ${p} players.`,
+  lgLoaded:'Game loaded from file.',
+  tPick:'Pick a color from the supply, or tap a field marked by the rotated card.',
+  tOut:c=>`${c} is out of supply.`,
+  tSuggestOnly:'A move can only be suggested while placing a stone.',
+  tAnalyzeOnly:'The position can only be analyzed while placing a stone.',
+  tRecommend:(c,f)=>`Recommended: ${c} on ${f}`,
+  tLoadFail:m=>'Could not load the file: '+m,
+  dlgRules:'Quartino Duel — rules', dlgTests:'Core self-test',
+  testSummary:(p,f)=>`${p} passed, ${f} failed.`,
+  rules:`<h3>Goal</h3><p>The first player to lay down all four of their Quartino cards wins.</p>
+<h3>The board</h3><p>Nine fields: the center and eight outer fields. Stones may be stacked on
+one another; only the top stone of a field counts toward a combination.</p>
+<h3>The card</h3><p>Every card specifies a color for the center and colors for three adjacent
+outer fields. It can therefore be assembled on the board in eight rotations. <b>Every Quartino
+needs the center</b> — whoever occupies it blocks all of an opponent's cards at once.</p>
+<h3>A turn</h3><ul>
+<li><b>Color Bonus</b> — if four or more stones of one color are on the board (buried ones
+count), you may call it and place one extra stone. Optional.</li>
+<li><b>Column Clear</b> — if any field holds four or more stones, you must remove the whole
+column to the supply and place one extra stone. Mandatory.</li>
+<li>Normally you place one stone; with either bonus two; with both, three.</li>
+<li>When a Quartino appears you lay the card down, return those four top stones to the supply
+and place again — from then on just one stone at a time. Up to four times in a single turn.</li></ul>
+<h3>Fair play</h3><p>An opponent's cards sit in their rack facing them, and the AI <b>does not
+know them</b>. Before every decision it receives a redacted view of the game: foreign cards are
+replaced by a marker that leaves nothing but their count. Every card lookup goes through a
+single guard function that throws on a hidden card, so cheating is not merely forbidden — it is
+technically impossible. The <b>Self-test</b> button verifies this: it hands the AI the same
+position three times with completely different opponent hands and checks that it plays
+identically each time, down to the score and the number of positions searched.</p>
+<h3>Controls</h3><p>Pick a color from the supply and click a field, or drag the stone across.
+The number in a card's top right corner is how many stones it still needs. The ring around the
+board shows the same figure for each of the eight rotations.</p>
+<p><b>Tap one of your own cards to turn it</b> one step further; it is projected onto the board
+at the same time. Each of the four fields gets a ring in the color the card requires there —
+solid if a stone of that color is already on top, dashed if it is missing. You can then simply
+tap a marked field and the required color is placed directly, with no need to pick it from the
+supply. If you do pick a color by hand, it takes precedence. Eight taps bring the card back to
+its starting position. Played cards lie face up, offset to the right; they are public, so you
+can see your opponents' too.</p>
+<p>Keyboard: <b>N</b> starts a new game, <b>U</b> steps one move back.</p>
+<p><b>Suggest a move</b> recommends a move, rings it on the board and pre-selects the color in
+the supply. <b>Analyze position</b> runs the same search but reports only the evaluation and how
+much work it took — it does not reveal the move and leaves your own selection untouched.</p>
+<p>Next to the evaluation sits a chess-style symbol: <b>=</b> level, <b>±</b> slightly better,
+<b>+-</b> clearly better for the player to move; <b>∓</b> and <b>-+</b> mean the same for the
+opponent. The thresholds come from measured games, not from guesswork.</p>
+<h3>Credits</h3>
+<p>The board game <b>Quartino</b> was created by <b>Petr Doubek</b> in 2018.</p>
+<p>The web application <b>Quartino Duel</b> was created by <b>Petr Staněk</b> in 2026.</p>`,
+},
+cs:{
+  lang:'Čeština', flag:'\uD83C\uDDE8\uD83C\uDDFF', langNext:'English', flagNext:'\uD83C\uDDEC\uD83C\uDDE7',
+  colors:['Červená','Žlutá','Zelená','Modrá'],
+  edition:'24 karet · 28 kamenů · 9 polí',
+  btnRules:'Pravidla', themeDark:'Tmavý režim', themeLight:'Světlý režim',
+  tbGame:'Partie', tbTurn:'Na tahu', tbPhase:'Fáze', tbStones:'Kameny',
+  h2Racks:'Stojánky', h2Analysis:'Rozbor', h2Log:'Průběh', h2Settings:'Nastavení', h2Stats:'Statistika',
+  btnHint:'Poradit tah', btnAnalyse:'Rozebrat pozici', btnProve:'Ověřit autotestem',
+  fairplay:'AI nevidí do vašich karet. Zná jen desku, zásobu, vyložené karty a počet karet ve vašem stojánku — zbytek si musí domýšlet.',
+  lblMode:'Režim', optHva:'Člověk vs AI', optHvh:'Všichni lidé', optAva:'AI vs AI',
+  lblPlayers:'Hráčů', lblSeat:'Vaše pozice', seatRandom:'Náhodně',
+  lblProfiles:'Různí soupeři',
+  replayTitle:'Přehrávání', replayAt:(k,n)=>`tah ${k} z ${n}`,
+  replayStart:'Na začátek', replayBack:'O tah zpět',
+  replayFwd:'O tah vpřed', replayEnd:'Zpět na konec',
+  pfFocused:'Soustředěný', pfDistracted:'Nepozorný', pfAbsent:'Roztržitý',
+  seatNth:n=>n+'.',
+  lgStarts:w=>`${w} začíná.`,
+  confirmNew:'Začít novou partii? Rozehraná se ztratí.',
+  lblDepth:'Hloubka', lblTime:'Čas na tah', lblSamples:'Vzorků ruky', lblRand:'Náhodnost',
+  randOff:'vypnuto',
+  btnNew:'Nová partie', btnUndo:'Zpět', btnExport:'Uložit do souboru', btnImport:'Načíst',
+  btnResetStats:'Vynulovat', btnClose:'Zavřít',
+  boardLegend:'DESKA 9 POLÍ · STŘED + 8 OBVODOVÝCH · 8 ROTACÍ',
+  boardAria:'Hrací deska Quartina',
+  center:'střed', field:n=>'pole '+n, aField:f=>'Pole '+(f===0?'střed':f),
+  player:n=>'Hráč '+n,
+  phOver:'konec', phBonus:'Barva?', phQuartino:'Quartino',
+  phPlacing:(left,total)=>`pokládá ${total-left+1} ze ${total}`, phResolving:'vyhodnocení',
+  gameOver:'Konec partie', winnerLine:w=>`${w} vyložil čtvrtou kartu a vítězí.`,
+  bonusPrompt:c=>`Na desce jsou čtyři kameny jedné barvy (${c}). Uplatnit Barvu a položit kámen navíc?`,
+  bonusClaim:'Uplatnit Barvu', bonusSkip:'Neuplatnit',
+  quartinoOne:'Na desce je vaše kombinace. Zahlaste Quartino kliknutím na kartu.',
+  quartinoMany:n=>`Na desce jsou ${n} vaše kombinace. Vyberte kartu.`,
+  dontCall:'Nehlásit, ukončit tah',
+  toPlace:n=>`Položit kamenů: ${n}`,
+  bonusTag:'Barva (kámen navíc)', columnTag:n=>`Sloupec ×${n} (do zásoby)`,
+  selected:c=>`vybráno ${c}`, pickColorOrField:'vyberte barvu, nebo klepněte na označené pole',
+  pickColor:'vyberte barvu', thinking:'přemýšlí…',
+  hintRotate:'tip: klepnutím na vlastní kartu ji otočíte a promítnete na desku',
+  cardTitleCall:'Zahlásit Quartino', cardTitleRotate:d=>`Chybí kamenů: ${d} · klepnutím otočíte`,
+  cardPlayed:'Vyloženo', noCards:'bez karet',
+  aYourCards:'Vaše karty (kamenů)', aStones:'Kameny na desce', aBonus:'Barva k dispozici',
+  aColumns:'Sloupce 4+', aNo:'ne', aRotation:'Natočení karty', aWindow:w=>'okno '+w,
+  aMissing:'Chybí', aComplete:'nic — je hotová', aRecommended:'Doporučení',
+  aScore:'Hodnocení',
+  evalLegend:'Šachová značka hodnocení, z pohledu hráče na tahu: = vyrovnáno, ± mírně lépe, +- znatelně lépe; ∓ a -+ totéž obráceně',
+  aDepthSamples:'Hloubka / vzorky', aPositions:'Pozic · čas', aOther:'Další tahy',
+  sGames:'Odehráno', sWins:n=>`Výhry hráč ${n}`, sTurns:'Tahů na partii',
+  sSaving:'Ukládání', sMemory:'jen v paměti',
+  lgColumn:f=>`Sloupec na ${f} — kameny zpět do zásoby.`,
+  lgBonus:'Barva uplatněna.',
+  lgPlaced:(who,col,fld)=>`${who}: ${col} na ${fld}.`,
+  lgQuartino:(who,n)=>`Quartino! ${who} vykládá kartu (${n}/4).`,
+  lgNotCalled:'Quartino nezahlášeno, tah končí.',
+  lgWins:w=>`${w} vyhrál.`, lgNewGame:(n,p)=>`Nová partie #${n}, hráčů ${p}.`,
+  lgLoaded:'Partie načtena ze souboru.',
+  tPick:'Vyberte barvu v zásobě, nebo klepněte na pole označené natočenou kartou.',
+  tOut:c=>`${c} došla.`,
+  tSuggestOnly:'Poradit lze jen při pokládání kamene.',
+  tAnalyzeOnly:'Rozbor lze udělat jen při pokládání kamene.',
+  tRecommend:(c,f)=>`Doporučeno: ${c} na ${f}`,
+  tLoadFail:m=>'Soubor se nepodařilo načíst: '+m,
+  dlgRules:'Quartino Duel — pravidla', dlgTests:'Autotest jádra',
+  testSummary:(p,f)=>`${p} prošlo, ${f} selhalo.`,
+  rules:`<h3>Cíl</h3><p>Vyhrává ten, kdo jako první vyloží všechny čtyři své karty Quartina.</p>
+<h3>Deska</h3><p>Devět polí: střed a osm obvodových. Kameny se smí pokládat i na sebe; pro
+kombinaci platí vždy jen vrchní kámen.</p>
+<h3>Karta</h3><p>Každá karta předepisuje barvu na středu a barvy na třech sousedních obvodových
+polích. Na desce ji proto lze složit v osmi natočeních. <b>Každé Quartino potřebuje střed</b> —
+kdo ho obsadí, blokuje soupeři všechny karty naráz.</p>
+<h3>Tah</h3><ul>
+<li><b>Barva</b> — jsou-li na desce čtyři a více kamenů jedné barvy (i zakrytých), smíte ji
+zahlásit a položit kámen navíc. Nepovinné.</li>
+<li><b>Sloupec</b> — jsou-li v některém poli čtyři a více kamenů, musíte celý sloupec odstranit
+do zásoby a položit kámen navíc. Povinné.</li>
+<li>Standardně se pokládá jeden kámen, s Barvou nebo Sloupcem dva, s obojím tři.</li>
+<li>Vznikne-li Quartino, vyložíte kartu, odeberete ty čtyři vrchní kameny a pokládáte znovu —
+už jen jeden kámen. Takto až čtyřikrát za tah.</li></ul>
+<h3>Poctivá hra</h3><p>Soupeřovy karty stojí ve stojánku lícem k němu a AI je <b>nezná</b>. Před
+každým rozhodováním dostane zakrytý pohled na hru: cizí karty jsou nahrazené značkou, ze které
+zbyl jen počet. Každé čtení karty jde přes jedinou strážní funkci, která na zakrytou kartu
+vyhodí chybu — podvod tedy není jen zakázaný, on technicky nejde. Tlačítko <b>Autotest</b> to
+ověří: předloží AI stejnou pozici třikrát s úplně jinou soupeřovou rukou a zkontroluje, že
+zahraje pokaždé identicky, včetně hodnocení a počtu prohledaných pozic.</p>
+<h3>Ovládání</h3><p>Vyberte barvu v zásobě a klepněte na pole, nebo kámen přetáhněte. Číslo
+vpravo nahoře u karty říká, kolik kamenů do ní chybí. Prstenec kolem desky ukazuje totéž pro
+každé z osmi natočení.</p>
+<p><b>Klepnutím na vlastní kartu ji otočíte</b> o jedno pole dál a zároveň se promítne na desku:
+u každého ze čtyř polí se objeví kroužek v barvě, která tam podle karty patří — plný, pokud tam
+kámen už leží, čárkovaný, pokud chybí. Na takto označené pole pak stačí klepnout a položí se
+rovnou barva, kterou tam karta předepisuje — barvu v zásobě vybírat nemusíte. Když si barvu
+přesto vyberete ručně, má přednost. Osm klepnutí kartu vrátí do výchozí polohy. Vyložené karty
+leží lícem nahoru odsazené doprava; jsou veřejné, takže je vidíte i u soupeře.</p>
+<p>Klávesy: <b>N</b> začne novou partii, <b>U</b> vrátí jeden krok zpět.</p>
+<p><b>Poradit</b> doporučí tah, označí ho kroužkem na desce a předvybere barvu v zásobě.
+<b>Rozebrat pozici</b> spočítá totéž hledání, ale ukáže jen hodnocení a náročnost výpočtu —
+tah neprozradí a do vaší rozdělané volby nesáhne.</p>
+<p>U hodnocení stojí šachová značka: <b>=</b> vyrovnaná pozice, <b>±</b> mírně lepší,
+<b>+-</b> znatelně lepší pro hráče na tahu; <b>∓</b> a <b>-+</b> znamenají totéž pro soupeře.
+Prahy jsou odvozené z odehraných partií, ne odhadnuté.</p>
+<h3>Autoři</h3>
+<p>Deskovou hru <b>Quartino</b> vytvořil <b>Petr Doubek</b> v roce 2018.</p>
+<p>Webovou aplikaci <b>Quartino Duel</b> vytvořil <b>Petr Staněk</b> v roce 2026.</p>`,
+},
+};
+
+let LANG=(()=>{
+  const st=Store.get('q.settings',{});
+  if(st.lang==='cs'||st.lang==='en')return st.lang;
+  return String(navigator.language||'en').toLowerCase().startsWith('cs')?'cs':'en';
+})();
+
+/** Vytáhne text v aktuálním jazyce. Neznámý klíč se ukáže v lomených
+    závorkách, aby chyba byla vidět a ne aby text tiše zmizel. */
+function T(k,...a){
+  const tbl=I18N[LANG]||I18N.en;
+  const v=(k in tbl)?tbl[k]:I18N.en[k];
+  if(v===undefined)return '\u27e8'+k+'\u27e9';
+  return typeof v==='function'?v(...a):v;
+}
+const cname=c=>T('colors')[c];
+/** Název pole pro člověka: buď střed, nebo číslované obvodové pole. */
+const fieldName=f=>f===0?T('center'):T('field',f);
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   4. ROZHRANÍ
+   ───────────────────────────────────────────────────────────────────────────
+   Deska se kreslí v SVG. Na rozdíl od obrázku je SVG popis tvarů textem —
+   kružnice, čáry, cesty — takže se dá poskládat jako obyčejný řetězec
+   a prohlížeč ho vykreslí ostře v jakékoli velikosti.
+
+   Jedna vlastnost SVG tu způsobila skutečnou chybu a stojí za zapamatování:
+   SVG nemá z-index. Co se vypíše později, leží nahoře. A vyplněný tvar
+   standardně přijímá kliknutí. Průsvitná tečka nakreslená přes hrací pole
+   tedy pole oslepí a kliknutí se k němu nedostane. Proto se deska skládá ve
+   třech pevných vrstvách a všechna dekorace nese třídu ov, která ji pro
+   ukazatel zprůhlední. Viz layerWheel, layerNodes a layerOverlay.
+
+   PŘEKRESLOVACÍ SMYČKA
+   Nikde v téhle části se neupravuje jeden konkrétní kousek stránky. Vždycky
+   se změní stav a zavolá render(), který překreslí všechno. Je to o něco víc
+   práce pro počítač, ale odpadá celá třída chyb, kdy obrazovka ukazuje něco
+   jiného, než co doopravdy platí. Při devíti polích je to zadarmo.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const $=id=>document.getElementById(id);
+const R_OUT=92, R_NODE=15, R_CENTER=18, R_ARC=114;
+/* Dotykové cíle polí. Jsou VĚTŠÍ NEŽ KRESBA a schválně — viz layerNodes(). */
+const HIT_NODE=34, HIT_CENTER=42;
+/* O kolik pixelů musí ukazatel ujet, než se z klepnutí stane tažení. */
+const DRAG_SLOP=8;
+const nodeXY=f=>{if(f===0)return[0,0];
+  const a=(-90+45*(f-1))*Math.PI/180;return [R_OUT*Math.cos(a),R_OUT*Math.sin(a)];};
+/* Barvy jsou v CSS proměnných, aby šel tmavý režim přepnout jediným atributem.
+   Jenže v atributech SVG zápis var(--neco) NEFUNGUJE — prohlížeče ho tam
+   nepodporují a kresba by byla neviditelná. Proměnnou proto musíme nejdřív
+   přeložit na konkrétní hodnotu funkcí V(). Výsledek se ukládá do mezipaměti
+   a zahazuje při přepnutí motivu. */
+let _css=null;
+const V=n=>{if(!_css)_css=getComputedStyle(document.documentElement);
+  return _css.getPropertyValue(n).trim();};
+const cvar=c=>V(CVAR[c]);
+const refreshCss=()=>{_css=null;};
+
+const UI={
+  state:null, history:[], mode:'hva', players:2, armed:null,
+  pending:null,        // { kind:'barva' } waiting on a decision from the player
+  quartinos:[],        // Quartinos on offer, waiting to be called
+  log:[], gameNo:Store.get('q.gameNo',0), busy:false, lastPlaced:null,
+  cardRot:{},          // card index -> rotation (window index 0..7)
+  preview:null,        // {ci,w} projection of the rotated card onto the board
+  lastQuartino:null,   // window index of a Quartino just played — a one-shot flourish
+  dragOver:null,       // field currently under the pointer while dragging a stone
+  dragId:null,         // pointerId of the gesture in progress (tap or drag), or null
+  profiles:[],         // per-seat opponent profile index, or null for none
+  record:null,         // {start, mv:[]} — game record for replay
+  replay:null,         // index into record.mv while reviewing, else null
+  finalState:null,     // the real end state, parked while reviewing
+  gen:0,               // bumped by undo/newGame; stale timers check it and die
+  /* Načte se jednou při startu, ne při každém překreslení: banner se kreslí
+     mnohokrát za tah a sahat kvůli tomu pokaždé do úložiště je zbytečné. */
+  rotUsed:Store.get('q.rotUsed',false),
+  settings:Store.get('q.settings',{depth:4,timeMs:1500,samples:4,randomness:200,theme:'light',profiles:false}),
+  stats:Store.get('q.stats',{games:0,wins:[0,0,0,0],turns:0}),
+};
+const isHuman=p=>UI.mode==='hvh'||(UI.mode==='hva'&&p===0);
+const pname=p=>{const base=T('player',p+1);return isHuman(p)?base:base+' · AI';};
+
+/* Kolik řádků průběhu se drží. Není to okrasné číslo — od něj závisí, jestli
+   je Průběh záznamem partie, nebo jen posledních pár událostí.
+
+   ZMĚŘENO, kolik řádků partie vyprodukuje (400 partií na každý počet hráčů):
+
+       hráčů | medián | 90. p. | 99. p. | maximum
+         2   |    94  |   118  |   127  |   134
+         3   |   103  |   136  |   182  |   340
+         4   |   171  |   241  |   354  |   430
+
+   Původní strop 60 tedy uřezával začátek 93 % dvouhráčských a 99 % ostatních
+   partií. Kdo se do Průběhu podíval, viděl konec a myslel si, že vidí vše.
+   Pět set pokrývá i nejdelší naměřenou partii se slušnou rezervou.
+
+   Zvednout to šlo teprve po opravě snapshot() níž. Ta ke každému snímku
+   kopírovala celý průběh (1,7 kB při stropu 60), takže historie vážila
+   0,38 MB — a při stropu 500 by to bylo skoro 3 MB.
+
+   Vykreslení stojí 0,033 ms na překreslení při 500 řádcích, takže se nemusí
+   nic okénkovat. V uloženém stavu zabere průběh nejvýš asi 15 kB. */
+const LOG_MAX=500;
+function say(txt,strong){UI.log.unshift(strong?`<b>${txt}</b>`:txt);if(UI.log.length>LOG_MAX)UI.log.pop();}
+function toast(msg){const t=document.createElement('div');t.className='toast';t.textContent=msg;
+  document.body.appendChild(t);setTimeout(()=>t.remove(),1900);}
+
+/* ── Kresba karty ─────────────────────────────────────────────────────────
+   Karta se kreslí přesně jako dřevěný originál: dolní vrchol je STŘED desky
+   a tři uzly na oblouku jsou tři sousední obvodová pole.
+
+   Natočení se udává rovnou jako číslo okna 0 až 7, takže obrázek karty
+   a pozice na desce jsou totéž číslo — nemusí se nic převádět. Uzel i okna w
+   leží na úhlu -90 + 45(w+i), což je přesně úhel pole WINDOWS[w][1+i].
+   Autotest tuhle rovnost hlídá; kdyby se rozešla, promítání karty na desku by
+   ukazovalo jinam, než kam kámen doopravdy padne.
+
+   Otáčí se kolem vrcholu, protože na desce se rotuje kolem středu — ten
+   zůstává na místě a obvodová pole obíhají kolem něj. Výchozí w = 7 dává
+   obrázek shodný s potiskem karty, tedy oblouk nahoře. */
+const CARD_HOME=7;
+function cardSVG(ci,w=CARD_HOME){
+  const k=card(ci), r=21, pts=[];
+  for(let i=0;i<3;i++){const a=(-90+45*(w+i))*Math.PI/180;
+    pts.push([r*Math.cos(a),r*Math.sin(a)]);}
+  const cut=V('--cut');
+  const dot=(x,y,col,rad)=>`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad}" fill="${cvar(col)}" stroke="rgba(0,0,0,.35)" stroke-width=".7"/>`;
+  const line=b=>`<line x1="0" y1="0" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="${cut}" stroke-width="1.6"/>`;
+  const arc=`<path d="M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)} A${r},${r} 0 0 1 ${pts[1][0].toFixed(1)},${pts[1][1].toFixed(1)} A${r},${r} 0 0 1 ${pts[2][0].toFixed(1)},${pts[2][1].toFixed(1)}" fill="none" stroke="${cut}" stroke-width="1.6"/>`;
+  return `<svg viewBox="-28 -28 56 56">${arc}${pts.map(line).join('')}
+    ${pts.map((p,i)=>dot(p[0],p[1],k.a[i],5.4)).join('')}${dot(0,0,k.c,5.8)}</svg>`;
+}
+
+/* ── Kresba desky ve třech pevných vrstvách ───────────────────────────────
+   Rozdělení není kvůli délce. Pořadí kreslení je tady podmínkou správnosti:
+   SVG nemá z-index, takže co se vypíše později, leží nahoře, a vyplněný tvar
+   spolkne kliknutí. Interaktivní pole se proto musí nakreslit PŘED dekorací
+   a každý dekorativní tvar musí nést třídu ov, která ho pro ukazatel
+   zprůhlední.
+
+   Rozdělením přesně po tomhle švu se z nepsaného pravidla stala struktura:
+   drawBoard už jen spojí vrstvy v jediném povoleném pořadí. Skript lint.js
+   totéž kontroluje zvenčí, takže se to nedá porušit ani omylem.
+
+   Každá vrstva je ČISTÁ FUNKCE — dostane stav, vrátí řetězec s SVG, nic
+   nemění. Čisté funkce se snadno testují a nemůžou nikoho překvapit. */
+
+/** Vrstva 1 — samotné kolo a prstenec osmi natočení. Leží úplně dole. */
+function layerWheel(s,viewer){
+  let g='';
+  /* Prstenec oken. U každého z osmi natočení ukáže, kolik kamenů chybí do
+     dokončení nejbližší karty toho, kdo se zrovna dívá. Je to jediné místo
+     v rozhraní, které zobrazuje geometrii, na které celá hra stojí. */
+  const wd=new Array(8).fill(9);
+  if(viewer!=null)for(const ci of s.players[viewer].hand)
+    for(let w=0;w<8;w++)wd[w]=Math.min(wd[w],windowDistance(s,card(ci),w));
+  for(let w=0;w<8;w++){
+    const a0=(-90+45*w-19)*Math.PI/180, a1=(-90+45*(w+2)+19)*Math.PI/180;
+    const x0=R_ARC*Math.cos(a0),y0=R_ARC*Math.sin(a0);
+    const x1=R_ARC*Math.cos(a1),y1=R_ARC*Math.sin(a1);
+    const d=wd[w], strong=d<=1, mid=d===2;
+    const col=strong?V('--hi'):(mid?V('--cut'):V('--cut-soft'));
+    const op=strong?.95:(mid?.5:.16), sw=strong?3.4:(mid?2:1.2);
+    g+=`<path class="win-arc" d="M${x0.toFixed(1)},${y0.toFixed(1)} A${R_ARC},${R_ARC} 0 0 1 ${x1.toFixed(1)},${y1.toFixed(1)}"
+        stroke="${col}" stroke-width="${sw}" opacity="${op}"/>`;
+    if(d<=2){const am=(-90+45*(w+1))*Math.PI/180;
+      g+=`<text class="ov" x="${(R_ARC+11)*Math.cos(am)}" y="${(R_ARC+11)*Math.sin(am)+3}" text-anchor="middle"
+          font-size="8" fill="${col}" opacity="${op}">${d}</text>`;}
+  }
+  g+=`<circle r="${R_OUT}" fill="none" stroke="${V('--cut')}" stroke-width="1.6"/>`;
+  for(let f=1;f<=8;f++){const[x,y]=nodeXY(f);
+    g+=`<line x1="0" y1="0" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${V('--cut')}" stroke-width="1.2"/>`;}
+  return g;
+}
+
+/** Vrstva 2 — devět hracích polí. Jediná část kresby, na kterou se dá
+    kliknout. Proto musí ležet NAD kolem a POD dekorací.
+
+    Poslední kruh ve skupině je průhledný a mnohem větší než kresba. Je to
+    DOTYKOVÝ CÍL, ne dekorace — nesmí tedy dostat třídu ov. Že fill je
+    "transparent" a ne "none", je podstatné: none vypne zásahy uvnitř tvaru,
+    průhledná barva ne.
+
+    Rozměry jsou spočítané, ne odhadnuté. viewBox má 300 jednotek, takže na
+    displeji širokém 360 px vyjde jednotka na 1,107 px:
+
+        obvodové pole   kresba r=15   cíl HIT_NODE=34    ->  75 px
+        střed           kresba r=18   cíl HIT_CENTER=42  ->  93 px
+
+    Norma je 44 pt u Applu a 48 dp u Materialu; předtím měl cíl 51 px.
+    Vizuálně se nemění nic, roste jen plocha, do které se dá trefit.
+
+    MEZ, O KTEROU JDE, kdybys cíle zvětšoval: sousední obvodová pole mají
+    středy 70,4 jednotky od sebe. Při HIT_NODE=34 zbývá mezi nimi 2,4
+    jednotky mezery, takže se cíle nepřekrývají a klepnutí přesně mezi dvě
+    pole se ODMÍTNE, místo aby se hádalo. U herního tahu je to důležitější
+    než pohodlí — od překlepů je Zpět. */
+function layerNodes(s){
+  const legal=s.phase==='place', hint=UI.hintMove;
+  let g='';
+  for(let f=0;f<NF;f++){
+    const[x,y]=nodeXY(f), rad=f===0?R_CENTER:R_NODE, st=s.stacks[f], t=topStone(s,f);
+    let inner='';
+    if(t>=0){
+      inner+=`<circle r="${rad-3}" fill="${cvar(t)}" stroke="rgba(0,0,0,.4)" stroke-width="1"
+        class="${UI.lastPlaced===f?'dropped':''}"/>`;
+      if(st.length>1){
+        /* Sloupeček čtverečků vedle pole ukazuje CELÝ sloupec, tedy i vrchní
+           kámen, přestože ten je zároveň vidět jako velký kruh v poli.
+
+           Dřív se kreslilo st.length-1 s úvahou, že vrchní kámen je vidět
+           v poli a čtverečky mají ukazovat jen to, co je pod ním. Jenže kdo si
+           čtverečky spočítá, napočítal o jeden míň, než kolik kamenů v poli
+           doopravdy je — a sloupec těsně před povinným odklizením (čtyři
+           kameny) tak ukazoval tři čtverečky. Vypadalo to, že pravidlo Sloupec
+           bere pole už při třech kamenech. Jediné, co říkalo pravdu, bylo
+           číslo pod polem, a to je nejmenší a nejbledší text v aplikaci.
+
+           Pořadí je zdola nahoru jako u opravdového sloupce: st[0] je spodní
+           kámen a kreslí se dole, vrchní je nahoře vedle velkého kruhu. Bez
+           toho by přidaný vrchní kámen skončil na opačném konci, než na kterém
+           ho hráč čeká. */
+        for(let k=0;k<st.length;k++)
+          inner+=`<rect x="${rad+2}" y="${-4+(st.length-1-k)*5}" width="4.5" height="4" fill="${cvar(st[k])}" stroke="rgba(0,0,0,.35)" stroke-width=".5"/>`;
+        inner+=`<text x="0" y="${rad+9}" text-anchor="middle" font-size="7.5" fill="${V('--ink-3')}">${st.length}</text>`;
+      }
+    }
+    const isHint=hint&&hint.f===f;
+    g+=`<g class="node" transform="translate(${x.toFixed(1)},${y.toFixed(1)})" data-f="${f}"
+         tabindex="${legal?0:-1}" role="button" aria-label="${T('aField',f)}">
+        <circle class="ring" r="${rad}" fill="${V('--paper-2')}" stroke="${V('--cut')}" stroke-width="1.4"/>
+        ${inner}
+        ${isHint?`<circle class="hint-ring" r="${rad+5}"/>`:''}
+        <circle r="${f===0?HIT_CENTER:HIT_NODE}" fill="transparent"/>
+      </g>`;
+  }
+  return g;
+}
+
+/** Vrstva 3 — dekorace navrchu. Každý tvar tady MUSÍ mít třídu ov, jinak
+    spolkne kliknutí na pole pod sebou. Hlídá to lint.js. */
+function layerOverlay(s){
+  let g='';
+  /* Pole pod ukazatelem během přetahování kamene.
+     Prstenec je schválně širší než samotné pole, aby vykoukl kolem bříška
+     prstu — na telefonu je pole pod prstem často úplně schované. Tím odpadá
+     potřeba posouvat ducha mimo prst: hráč vidí, co trefuje, ještě než pustí,
+     a duch přitom zůstává poctivý, tedy přesně tam, kam kámen padne. */
+  if(UI.dragOver!=null){
+    const[dx,dy]=nodeXY(UI.dragOver), drad=(UI.dragOver===0?R_CENTER:R_NODE)+9;
+    g+=`<circle class="ov" cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="${drad}"
+         fill="none" stroke="${V('--hi')}" stroke-width="2.4" opacity=".9"/>`;
+  }
+  /* Promítnutí natočené karty na desku: u každého ze čtyř polí okna se
+     objeví kroužek v barvě, kterou tam karta předepisuje. Plný znamená, že
+     kámen té barvy už nahoře leží, čárkovaný že chybí. */
+  if(UI.preview){
+    const pk=card(UI.preview.ci), PW=WINDOWS[UI.preview.w];
+    const need=[pk.c,pk.a[0],pk.a[1],pk.a[2]];
+    for(let i=0;i<4;i++){
+      const f=PW[i],[px,py]=nodeXY(f),prad=(f===0?R_CENTER:R_NODE)+4;
+      const done=topStone(s,f)===need[i];
+      g+=`<circle class="ov" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${prad}" fill="none"
+           stroke="${cvar(need[i])}" stroke-width="${done?3:2}"
+           ${done?'':'stroke-dasharray="3.5 3"'} opacity="${done?.95:.85}"/>`;
+      if(!done&&s.stacks[f].length===0)
+        g+=`<circle class="ov" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${(f===0?R_CENTER:R_NODE)-5}"
+             fill="${cvar(need[i])}" opacity=".28"/>`;
+    }
+  }
+  /* Potvrzení právě vyloženého Quartina: čtyři pole okna dostanou prstenec,
+     který jednou dohasne. Kameny z nich v tu chvíli už zmizely do zásoby,
+     takže prstenec ukazuje, KDE ta kombinace byla — jinak by se zdálo, že
+     deska jen tak o čtyři kameny zchudla. Třídu ov musí mít stejně jako
+     všechno v téhle vrstvě, jinak spolkne kliknutí na pole pod sebou. */
+  if(UI.lastQuartino!=null){
+    for(const f of WINDOWS[UI.lastQuartino]){const[x,y]=nodeXY(f);
+      g+=`<circle class="qring ov" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(f===0?R_CENTER:R_NODE)+5}"
+           fill="none" stroke="${V('--hi')}" stroke-width="2.6"/>`;}
+  }
+  /* zvýraznění hotového Quartina */
+  for(const q of UI.quartinos){
+    for(const f of WINDOWS[q.win]){const[x,y]=nodeXY(f);
+      g+=`<circle class="flash ov" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(f===0?R_CENTER:R_NODE)+5}"
+           fill="none" stroke="${V('--hi')}" stroke-width="2"/>`;}
+  }
+  g+=`<text class="ov" x="-146" y="-130" font-size="7" fill="${V('--ink-3')}">${T('boardLegend')}</text>`;
+  return g;
+}
+
+function drawBoard(){
+  const s=UI.state, svg=$('board'), viewer=humanViewer();
+  /* Náhled se ruší sám, jakmile promítaná karta zmizí z ruky diváka —
+     třeba když ji hráč právě zahrál jako Quartino. Je to levnější a
+     spolehlivější než hlídat všechna místa, kde karta může odejít. */
+  if(UI.preview&&(viewer==null||!s.players[viewer].hand.includes(UI.preview.ci)))UI.preview=null;
+
+  /* Jediné povolené pořadí: pozadí, pak interaktivní pole, pak dekorace.
+     Nepřehazuj — vysvětlení je v poznámce nad layerWheel. */
+  svg.innerHTML=layerWheel(s,viewer)+layerNodes(s)+layerOverlay(s);
+
+  svg.querySelectorAll('.node').forEach(n=>{
+    n.addEventListener('click',()=>onField(+n.dataset.f));
+    n.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onField(+n.dataset.f);}});
+  });
+}
+
+/* Kdo se právě dívá na obrazovku. Podle něj se ukazují karty a svítí
+   prstenec oken. V režimu hry dvou lidí u jednoho počítače je to ten, kdo je
+   na tahu; v režimu proti AI vždycky hráč 1; v režimu AI proti AI nikdo. */
+function humanViewer(){
+  const s=UI.state;
+  if(UI.mode==='ava')return null;
+  if(UI.mode==='hva')return 0;
+  return s.winner!=null?null:s.turn;
+}
+
+function drawSupply(){
+  const s=UI.state, box=$('supply');box.innerHTML='';
+  for(let c=0;c<4;c++){
+    const b=document.createElement('button');
+    b.className='chip';b.type='button';
+    b.setAttribute('aria-pressed',String(UI.armed===c));
+    b.disabled=!(s.phase==='place'&&s.supply[c]>0&&isHuman(s.turn)&&!UI.busy&&!UI.pending);
+    b.innerHTML=`<span class="disc" style="background:${cvar(c)}"></span><span>${cname(c)}</span><span class="n">${s.supply[c]}</span>`;
+    b.addEventListener('pointerdown',e=>pickOrDrag(e,c));
+    b.addEventListener('keydown',e=>{
+      if(e.key==='Enter'||e.key===' '){e.preventDefault();if(!b.disabled)toggleArmed(c);}});
+    box.appendChild(b);
+  }
+}
+
+function toggleArmed(c){UI.armed=UI.armed===c?null:c;render();}
+
+/* Klepnutí a tažení na kameni v zásobě.
+
+   PROČ TU UŽ NENÍ OBSLUHA click. Dřív byly dvě: click barvu přepínal
+   a pointerdown rozjížděl tažení. Jenže pointerdown rovnou volal
+   drawSupply(), a ten zásobu překreslí přes innerHTML — tedy ZNIČIL to samé
+   tlačítko, které událost dostalo, dřív než přišel pointerup. Click se pak
+   neměl kam doručit. Barva se ve skutečnosti vybírala jen jako vedlejší
+   efekt rozjetého tažení a odznačení klepnutím na tutéž barvu nefungovalo
+   vůbec, ani myší. Na dotyku to navíc potlačoval i preventDefault().
+
+   Teď pointerdown NIC nemění a nic nepřekresluje, jen si zapamatuje výchozí
+   bod. Když ukazatel ujede víc než DRAG_SLOP, je to tažení; když se pustí
+   dřív, je to klepnutí. Klávesnici obsluhuje samostatný keydown — stejně
+   jako u polí na desce, takže tlačítko událost click nepotřebuje vůbec.
+
+   Úklid zůstává v jedné funkci a věší se i na pointercancel; důvod je
+   popsaný níž u done(). */
+function pickOrDrag(e,c){
+  const s=UI.state;
+  if(reviewing())return;
+  if(!(s.phase==='place'&&s.supply[c]>0&&isHuman(s.turn)&&!UI.busy&&!UI.pending))return;
+  if(UI.dragId!=null)return;          // druhý prst nerozjede druhé gesto
+  UI.dragId=e.pointerId;
+  const x0=e.clientX, y0=e.clientY;
+  let ghost=null;                     // dokud je null, je to pořád jen klepnutí
+
+  /* Které pole leží pod danou obrazovkovou souřadnicí. Stejná funkce se
+     používá pro průběžné zvýraznění i pro puštění, takže náhled nemůže
+     ukazovat jinam, než kam kámen doopravdy spadne. */
+  const fieldAt=(x,y)=>{const el=document.elementFromPoint(x,y);
+    const n=el&&el.closest&&el.closest('.node');
+    return n?+n.dataset.f:null;};
+
+  const promote=ev=>{
+    ghost=document.createElement('div');
+    ghost.className='ghost';ghost.style.background=cvar(c);
+    document.body.appendChild(ghost);
+    /* Jen po dobu gesta, jinak by tažení přes stránku označovalo text.
+       Dřív to obstarával preventDefault() na pointerdown, ten ale bral
+       tlačítku i fokus a chování tlačítka vůbec. */
+    document.body.style.userSelect='none';
+    UI.armed=c;drawSupply();
+  };
+
+  const move=ev=>{
+    if(ev.pointerId!==UI.dragId)return;
+    if(!ghost){
+      if(Math.abs(ev.clientX-x0)<DRAG_SLOP&&Math.abs(ev.clientY-y0)<DRAG_SLOP)return;
+      promote(ev);
+    }
+    ghost.style.left=ev.clientX+'px';ghost.style.top=ev.clientY+'px';
+    const f=fieldAt(ev.clientX,ev.clientY);
+    /* Překresluje se JEN při změně pole, ne při každém pohnutí prstem. */
+    if(f!==UI.dragOver){UI.dragOver=f;drawBoard();}
+  };
+  /* Úklid musí proběhnout i tehdy, když gesto nedojde do konce. Prohlížeč
+     ukazatel běžně ZRUŠÍ bez pointerup — systémové gesto od kraje, příchozí
+     hovor, druhý prst, přepnutí aplikace. Bez pointercancel by duch zůstal
+     viset napořád a posluchače na window by se hromadily. */
+  const done=()=>{
+    if(ghost){ghost.remove();document.body.style.userSelect='';}
+    window.removeEventListener('pointermove',move);
+    window.removeEventListener('pointerup',up);
+    window.removeEventListener('pointercancel',cancel);
+    UI.dragId=null;UI.dragOver=null;
+  };
+  const up=ev=>{
+    if(ev.pointerId!==UI.dragId)return;
+    const dragging=!!ghost;
+    const f=dragging?fieldAt(ev.clientX,ev.clientY):null;
+    done();
+    if(!dragging){toggleArmed(c);return;}   // krátké klepnutí = přepnutí barvy
+    /* Nejdřív překreslit, teprve pak položit: onField() se umí vrátit bez
+       překreslení a zvýrazněné pole by pak zůstalo svítit nadarmo. */
+    drawBoard();
+    if(f!=null)onField(f);
+  };
+  const cancel=ev=>{if(ev.pointerId===UI.dragId){const d=!!ghost;done();if(d)drawBoard();}};
+  window.addEventListener('pointermove',move);
+  window.addEventListener('pointerup',up);
+  window.addEventListener('pointercancel',cancel);
+}
+
+function drawStands(){
+  const s=UI.state, box=$('stands');box.innerHTML='';
+  const viewer=humanViewer();
+  s.players.forEach((pl,p)=>{
+    const d=document.createElement('div');d.className='stand';
+    const open=(viewer===p)||s.winner!=null||UI.mode==='ava';
+    let hand='';
+    if(open){
+      for(const ci of pl.hand){
+        const dist=cardDistance(s,ci);
+        const canPlay=UI.quartinos.some(q=>q.card===ci);
+        const w=UI.cardRot[ci]??CARD_HOME;
+        const turned=w!==CARD_HOME;
+        hand+=`<div class="card ${canPlay?'playable':''} ${turned?'turned':''}" data-card="${ci}"
+                title="${canPlay?T('cardTitleCall'):T('cardTitleRotate',dist)}">
+               <span class="d">${dist}</span>${cardSVG(ci,w)}
+               ${turned?`<span class="rot">${w}</span>`:''}</div>`;
+      }
+    }else{
+      for(let i=0;i<pl.hand.length;i++)hand+=`<div class="hidden-card">?</div>`;
+    }
+    /* Vyložené karty leží na stole lícem nahoru. Je to veřejná informace,
+       takže je vidí i soupeř — stejně jako u skutečné hry. Odsazují se
+       doprava, aby bylo poznat, že už nejsou v ruce. */
+    let played='';
+    for(const ci of pl.played)played+=`<div class="card played" title="${T('cardPlayed')}">${cardSVG(ci)}</div>`;
+    /* Název profilu patří sem a nikam jinam — do pname() ne. Ta se používá
+       i v Průběhu a ve stavovém řádku, takže by přípona nafoukla každý
+       záznam a rozbila tbTurn, který z pname() odřezává ' · AI'. */
+    const prof=profileOf(p);
+    d.innerHTML=`<div class="head"><span>${pname(p)}${prof?` <span class="lbl">${T(prof.key)}</span>`:''}${s.turn===p&&s.winner==null?' \u00b7':''}</span>
+      <span class="pips">${[0,1,2,3].map(i=>`<span class="pip ${i<pl.played.length?'on':''}"></span>`).join('')}</span></div>
+      <div class="cards">${hand||`<span class="lbl">${T('noCards')}</span>`}
+        ${played?`<div class="playedwrap">${played}</div>`:''}</div>`;
+    box.appendChild(d);
+  });
+  box.querySelectorAll('.card[data-card]').forEach(el=>
+    el.addEventListener('click',()=>{
+      const ci=+el.dataset.card;
+      if(UI.quartinos.some(q=>q.card===ci))declareQuartino(ci);
+      else rotateCard(ci);
+    }));
+}
+
+/* Klepnutí na vlastní kartu ji pootočí o jedno okno dál a zároveň ji promítne
+   na desku, aby bylo vidět, kam by která barva přišla. Osm klepnutí ji vrátí
+   do výchozí polohy. */
+function rotateCard(ci){
+  if(reviewing())return;
+  const w=((UI.cardRot[ci]??CARD_HOME)+1)%8;
+  UI.cardRot[ci]=w;
+  UI.preview={ci,w};
+  /* Tip v banneru zhasne v okamžiku, kdy hráč funkci poprvé použije. Je to
+     přesnější podmínka než tlačítko „Rozumím“: neptáme se, jestli si to
+     přečetl, ale jestli to umí. */
+  if(!UI.rotUsed){UI.rotUsed=true;Store.set('q.rotUsed',true);}
+  render();
+}
+
+/* Jednorázová odezva po vyložení Quartina.
+   Ruší se časovačem, ne až při další změně stavu. Kdyby se rušila stavem,
+   každé překreslení mezitím (klepnutí do zásoby, otočení karty) by animaci
+   spustilo znovu — render() totiž prstence pokaždé vytvoří jako nové prvky
+   a CSS animace tím naskočí od začátku. */
+function flashQuartino(win){
+  UI.lastQuartino=win;
+  clearTimeout(UI._qTimer);
+  UI._qTimer=setTimeout(()=>{UI.lastQuartino=null;if(UI.state)render();},650);
+}
+
+function drawBanner(){
+  const s=UI.state, row=$('bRow');row.innerHTML='';
+  if(s.winner!=null||reviewing()){
+    const r=UI.record, max=r?r.mv.length:0;
+    /* Kde v partii stojíme. Mimo přehrávání jsme na konci. */
+    const at=()=>reviewing()?UI.replay:max;
+    if(reviewing()){
+      $('bWho').textContent=T('replayTitle');
+      $('bAct').textContent=T('replayAt',at(),max);
+    }else{
+      $('bWho').textContent=T('gameOver');
+      $('bAct').textContent=T('winnerLine',pname(s.winner));
+    }
+    if(r){
+      const mk=(txt,to,off,lbl)=>{const b=document.createElement('button');
+        b.textContent=txt;b.disabled=off;b.setAttribute('aria-label',lbl);
+        b.addEventListener('click',()=>replayGo(to()));return b;};
+      /* Pořadí jako na přehrávači: na začátek, o tah zpět, o tah vpřed,
+         na konec. Krajní dvě tlačítka dělají totéž co Home a End. */
+      row.append(
+        mk('\u23ee',()=>0,at()<=0,T('replayStart')),
+        mk('\u25c0',()=>at()-1,at()<=0,T('replayBack')),
+        mk('\u25b6',()=>at()+1,at()>=max,T('replayFwd')),
+        mk('\u23ed',()=>max,!reviewing(),T('replayEnd')));
+    }
+    const b=document.createElement('button');b.textContent=T('btnNew');
+    b.addEventListener('click',newGame);row.appendChild(b);return;
+  }
+  $('bWho').textContent=pname(s.turn);
+  if(UI.pending&&UI.pending.kind==='barva'){
+    const cols=barvaColors(s).map(c=>cname(c)).join(', ');
+    $('bAct').textContent=T('bonusPrompt',cols);
+    const y=document.createElement('button');y.textContent=T('bonusClaim');
+    y.addEventListener('click',()=>resolveTurnStart(true));
+    const n=document.createElement('button');n.textContent=T('bonusSkip');
+    n.addEventListener('click',()=>resolveTurnStart(false));
+    row.append(y,n);return;
+  }
+  if(UI.quartinos.length){
+    $('bAct').textContent=UI.quartinos.length===1
+      ? T('quartinoOne') : T('quartinoMany',UI.quartinos.length);
+    const n=document.createElement('button');n.textContent=T('dontCall');
+    n.addEventListener('click',()=>{UI.quartinos=[];rec(REC_END);endTurn(UI.state);
+      say(T('lgNotCalled'));render();step();});
+    row.appendChild(n);return;
+  }
+  if(s.phase==='place'){
+    const extra=[];
+    if(s.barvaClaimed)extra.push(T('bonusTag'));
+    if(s.sloupecCleared)extra.push(T('columnTag',s.sloupecCleared));
+    /* Jediná mechanika, která z rozhraní sama nevyplyne, je otáčení karty.
+       Místo průvodce s vlastní vrstvou a pozicováním visí tip na stavu:
+       ukazuje se, dokud ho hráč nepoužil, a pak už nikdy. Nemá co osiřet
+       ani co se rozejít s realitou — překresluje se s celým bannerem. */
+    const viewer=humanViewer();
+    const tip=(!UI.rotUsed&&isHuman(s.turn)&&!UI.preview&&UI.armed==null
+               &&viewer!=null&&s.players[viewer].hand.length)
+      ? ' \u00b7 '+T('hintRotate') : '';
+    $('bAct').textContent=T('toPlace',s.toPlace) + (extra.length?` · ${extra.join(' + ')}`:'')
+      + ' \u00b7 ' + (isHuman(s.turn)
+          ? (UI.armed!=null ? T('selected',cname(UI.armed))
+             : (UI.preview ? T('pickColorOrField') : T('pickColor')))
+          : T('thinking'))
+      + tip;
+  }else $('bAct').textContent='…';
+}
+
+/* ── Šachová značka k hodnocení ───────────────────────────────────────────
+   Číslo hodnocení samo o sobě nikomu nic neříká. Značka je jeho převod do
+   stupnice, kterou zná každý ze šachové literatury.
+
+   ZMĚŘENO — prahy nejsou odhad. Pocházejí ze dvou nezávislých sérií partií
+   AI proti AI (12 701 a 14 982 pozic) a udávají, jak často pozici s daným
+   hodnocením nakonec vyhrál ten, pro koho se počítalo:
+
+       +-    s > 12000              71 % / 77 %
+       ±     700 < s <= 12000       60 % / 60 %
+       =     -12000 <= s <= 700     51 % / 51 %
+       ∓     -24000 < s < -12000    36 % / 33 %
+       -+    s <= -24000            29 % / 17 %
+
+   Prahy jsou SCHVÁLNĚ NESYMETRICKÉ, nezaokrouhluj je do symetrie. Kladné
+   hodnocení předpovídá výhru silněji, než záporné předpovídá prohru — hráč
+   na tahu má tempo. Pásmo -12000 až -700 vychází na 47 %, tedy prakticky
+   vyrovnaně, a proto spadá pod = a ne pod ∓. Symetrický práh by tam tvrdil
+   výhodu, kterou data neunesou.
+
+   Tři prostřední pásma se mezi sériemi shodují na desetiny procenta, krajní
+   kolísají — jsou nejmenší. Kalibrace vznikla na hloubce 2 a dvou vzorcích;
+   při silnějším hledání se hodnoty můžou posunout.
+
+   ŠESTÁ ZNAČKA ∞ ZMĚŘENA A ZAMÍTNUTA. Zkoušel jsem ji jako „pozice visí na
+   kartě, kterou nevidíš". Data ji vyvrátila: pozice s hrozbou ve skrytých
+   kartách jsou naopak o něco PŘEDVÍDATELNĚJŠÍ (korelace 0,269 proti 0,213
+   bez hrozby). Důvod je přímo v evaluate() — ta od hodnocení odečítá
+   latentRisk, což je přesně tahle veličina. Skóre nejasnost už obsahuje,
+   značka by ji počítala podruhé. */
+function evalSymbol(sc){
+  if(sc>12000)return '+-';
+  if(sc>700)return '\u00b1';
+  if(sc>=-12000)return '=';
+  if(sc>-24000)return '\u2213';
+  return '-+';
+}
+
+function drawAnalysis(){
+  const s=UI.state, a=$('analysis'), r=UI.lastAnalysis;
+  const viewer=humanViewer();
+  let rows='';
+  if(viewer!=null){
+    const ds=s.players[viewer].hand.map(ci=>cardDistance(s,ci)).sort((x,y)=>x-y);
+    rows+=`<span>${T('aYourCards')}</span><span>${ds.join(' · ')||'—'}</span>`;
+  }
+  rows+=`<span>${T('aStones')}</span><span>${stonesOnBoard(s)} / 28</span>`;
+  rows+=`<span>${T('aBonus')}</span><span>${barvaAvailable(s)?barvaColors(s).map(c=>cname(c)).join(', '):T('aNo')}</span>`;
+  rows+=`<span>${T('aColumns')}</span><span>${sloupecFields(s).length||'—'}</span>`;
+  if(UI.preview){
+    const pk=card(UI.preview.ci),PW=WINDOWS[UI.preview.w];
+    const need=[pk.c,pk.a[0],pk.a[1],pk.a[2]];
+    const miss=[0,1,2,3].filter(i=>topStone(s,PW[i])!==need[i])
+      .map(i=>`${cname(need[i])} \u2192 ${fieldName(PW[i])}`);
+    rows+=`<span>${T('aRotation')}</span><span>${T('aWindow',UI.preview.w)}</span>`;
+    rows+=`<span>${T('aMissing')}</span><span>${miss.length?miss.join(', '):T('aComplete')}</span>`;
+  }
+  if(r){
+    /* Tichý rozbor pochází z tlačítka Rozebrat pozici a schválně vynechává
+       doporučený tah i pořadí dalších tahů. Teprve tím se obě tlačítka liší
+       tak, jak slibují jejich jména: Poradit je rádce, Rozebrat je měřidlo —
+       řekne, JAK na tom pozice je, ale ne CO hrát. Rozbor od AI (po jejím
+       tahu) a od tlačítka Poradit příznak nemá a vypisuje se celý. */
+    if(!r.quiet)
+      rows+=`<span>${T('aRecommended')}</span><span>${fieldName(r.move.f)} · ${cname(r.move.c)}</span>`;
+    /* Značka se ukazuje JEN u rozboru počítaného pro toho, kdo se dívá.
+       Po tahu AI leží v panelu její vlastní rozbor z JEJÍHO pohledu — tam by
+       +- znamenalo, že vede soupeř, což je past. Znaménko se nedá poctivě
+       otočit: evaluate() pro dva hráče nevrací přesné opaky (latentRisk ani
+       tempo se nezrcadlí) a při třech a čtyřech hráčích vůbec ne. Radši tedy
+       značku vynechat než ji ukázat obráceně. */
+    const own=r.forPlayer!=null&&r.forPlayer===viewer;
+    rows+=`<span>${T('aScore')}</span><span${own?` title="${T('evalLegend')}"`:''}>`
+        + Math.round(r.score) + (own?' '+evalSymbol(r.score):'') + `</span>`;
+    rows+=`<span>${T('aDepthSamples')}</span><span>${r.depth} / ${r.samples}</span>`;
+    rows+=`<span>${T('aPositions')}</span><span>${r.nodes.toLocaleString(LANG==='cs'?'cs-CZ':'en-US')} · ${r.ms} ms</span>`;
+    if(!r.quiet&&r.candidates&&r.candidates.length>1)
+      rows+=`<span>${T('aOther')}</span><span>${r.candidates.slice(1,4).map(c=>(c.f===0?'C':c.f)+COLORS[c.c]).join(' ')}</span>`;
+  }
+  a.innerHTML=rows;
+}
+
+function drawStats(){
+  const st=UI.stats;
+  $('stats').innerHTML=
+    `<span>${T('sGames')}</span><span>${st.games}</span>`+
+    st.wins.map((w,i)=>`<span>${T('sWins',i+1)}</span><span>${w}</span>`).join('')+
+    `<span>${T('sTurns')}</span><span>${st.games?Math.round(st.turns/st.games):'—'}</span>`+
+    (Store.available?'':`<span>${T('sSaving')}</span><span>${T('sMemory')}</span>`);
+}
+
+/**
+ * Co má stát v popisovém poli Fáze.
+ *
+ * Schválně ČISTÁ FUNKCE: dostane stav a příznaky pohledu, vrátí řetězec.
+ * Dřív to byl zanořený podmíněný výraz přímo v render() a mělo to tři vady —
+ * špatně se to četlo, nešlo to otestovat bez prohlížeče a přidání nové fáze
+ * znamenalo vmáčknout další podmínku doprostřed výrazu.
+ *
+ * Ukazuje postup, ne jen holé slovo, protože počet zbývajících kamenů je
+ * jediná věc, která se během tahu mění.
+ */
+/**
+ * Kdo má partii otevřít, aby hráč 0 táhl jako seat-tý v pořadí.
+ *
+ * V režimu proti AI jsi vždycky hráč 0. Nabízela se možnost hráče přečíslovat,
+ * jenže to by se protáhlo do isHuman(), do stojánků, do zakrývání karet
+ * i do AI — spousta míst, kde se dá udělat chyba.
+ *
+ * Místo toho zůstává číslování beze změny a volí se jen, kdo začíná. Sedět
+ * k-tý znamená prostě to, že otevírající je o k-1 míst zpátky. Herní logiky
+ * se ta funkce nedotkne vůbec.
+ *
+ * Je to obecně dobrý reflex: než začneš přepisovat půl programu, zkus najít
+ * jedno místo, kde se dá totéž zařídit posunem.
+ */
+function startingPlayer(seat,n){
+  const k=Math.min(Math.max(1,seat|0),n);
+  return (n-k+1)%n;
+}
+
+function phaseLabel(s,view){
+  if(s.winner!=null)return T('phOver');
+  if(view.pending)return T('phBonus');
+  if(view.quartinos&&view.quartinos.length)return T('phQuartino');
+  if(s.phase==='place'){
+    const total=s.turnBudget||s.toPlace||1;
+    return T('phPlacing',s.toPlace,total);
+  }
+  return T('phResolving');
+}
+
+function render(){
+  const s=UI.state;
+  drawBoard();drawSupply();drawStands();drawBanner();drawAnalysis();drawStats();
+  $('log').innerHTML=UI.log.map(l=>`<div>${l}</div>`).join('');
+  $('tbGame').textContent='#'+UI.gameNo;
+  $('tbTurn').textContent=s.winner!=null?'—':pname(s.turn).replace(' · AI','');
+  $('tbPhase').textContent=phaseLabel(s,UI);
+  $('tbStones').textContent=stonesOnBoard(s)+'/28';
+  $('btnUndo').disabled=!UI.history.length||UI.busy;
+}
+
+/* ── Tok hry ──────────────────────────────────────────────────────────────
+   Hra se nikdy neposouvá sama od sebe. Vždycky platí tenhle sled:
+
+       něco se stane  →  změní se stav  →  render()  →  step()
+
+   render() jen nakreslí, jak to teď vypadá. step() se podívá, v jaké fázi
+   stav je, a rozhodne co dál: vyhodnotí Quartino, začne další tah, nechá
+   přemýšlet AI, nebo prostě skončí a čeká na člověka.
+
+   Díky tomu je jedno, jestli tah přišel z kliknutí, z přetažení, od AI nebo
+   z načteného souboru — pokračuje se pokaždé stejnou cestou. */
+/* Snímek pro krok zpět. Ukládá stav a POUZE DÉLKU průběhu, ne jeho kopii.
+
+   Dřív tu bylo log:UI.log.slice(), tedy kopie celého průběhu ke každému
+   snímku. Naměřeno: stav 268 B, kopie průběhu 1,7 kB — devět desetin historie
+   byl zdvojený text a celek vážil 0,38 MB. Po téhle změně 52 kB.
+
+   Obnova funguje proto, že say() přidává na ZAČÁTEK pole. Záznamy, které
+   přibyly od snímku, jsou tedy vepředu a stačí je useknout.
+
+   Jedna mez: kdyby průběh mezitím narazil na LOG_MAX a odsypal nejstarší
+   záznamy, nedají se useknutím vrátit. Při stropu 500 proti nejdelší naměřené
+   partii 430 řádků se to nestane, a i kdyby, jde o zobrazení — stav hry je
+   obnoven přesně. */
+/* ── Záznam partie ────────────────────────────────────────────────────────
+   Partie se neukládá jako řada snímků, ale jako VÝCHOZÍ ROZDÁNÍ A SEZNAM
+   ROZHODNUTÍ. Pozice se pak sestaví přehráním od začátku.
+
+   Naměřený rozdíl: snímky 0,38 MB na partii, seznam rozhodnutí 3,6 kB. Sto
+   krát méně, vejde se do uložené partie i do exportu a nezávisí to na stropu
+   průběhu ani na historii pro krok zpět.
+
+   Zaznamenávají se PRIMITIVA JÁDRA, ne úmysly rozhraní. Přehrání je pak
+   doslova zavolání týchž funkcí ve stejném pořadí a nemůže se rozejít s tím,
+   co se odehrálo — pokud se ovšem nikde nezapomene rec(). Přesně na to je
+   kontrola ve finishGame(): po skončení partie se záznam přehraje a porovná
+   s koncovým stavem. Kdyby nesouhlasil, přehrávání se vypne. Radši žádné
+   přehrávání než přehrávání, které ukazuje něco jiného, než se stalo. */
+const REC_BEGIN=0, REC_PLACE=1, REC_QUARTINO=2, REC_END=3;
+function rec(...e){if(UI.record)UI.record.mv.push(e);}
+function replayTo(n){
+  const r=UI.record;
+  if(!r||!r.start)return null;
+  const s=clone(r.start);
+  for(let i=0;i<n&&i<r.mv.length;i++){
+    const m=r.mv[i];
+    if(m[0]===REC_BEGIN){beginTurn(s,!!m[1]);forfeitIfNoStones(s);}
+    else if(m[0]===REC_PLACE)place(s,m[1],m[2]);
+    else if(m[0]===REC_QUARTINO)playQuartino(s,s.turn,m[1],m[2]);
+    else endTurn(s);
+  }
+  return s;
+}
+/* Přehrávání je jen ČTENÍ. Skutečný koncový stav si odložíme stranou a do
+   UI.state posadíme sestavenou pozici, takže všechny kreslicí funkce fungují
+   beze změny a panel nemůže ukazovat jinou pozici než deska. Krok na konec
+   režim ukončí a vrátí odložený stav. */
+const reviewing=()=>UI.replay!=null;
+function replayGo(n){
+  const r=UI.record;
+  if(!r)return;
+  const max=r.mv.length;
+  n=Math.max(0,Math.min(max,n));
+  if(!reviewing())UI.finalState=UI.state;
+  if(n>=max){UI.state=UI.finalState;UI.finalState=null;UI.replay=null;}
+  else{UI.replay=n;UI.state=replayTo(n);}
+  UI.armed=null;UI.preview=null;UI.quartinos=[];UI.hintMove=null;
+  UI.lastAnalysis=null;UI.dragOver=null;
+  render();
+}
+
+function snapshot(){UI.history.push({s:clone(UI.state),logLen:UI.log.length,
+  recLen:UI.record?UI.record.mv.length:0});
+  if(UI.history.length>200)UI.history.shift();}
+
+function resolveTurnStart(claimBarva){
+  const s=UI.state;
+  UI.pending=null;
+  rec(REC_BEGIN,claimBarva?1:0);
+  const info=beginTurn(s,claimBarva);
+  if(info.sloupec.length)say(T('lgColumn',info.sloupec.map(fieldName).join(', ')),true);
+  if(info.barvaClaimed)say(T('lgBonus'),true);
+  forfeitIfNoStones(s);
+  render();step();
+}
+
+function onField(f){
+  const s=UI.state;
+  /* Přehrávaná pozice z půlky partie má fázi 'place', takže vypadá živě.
+     Bez téhle pojistky by do ní šlo klást kameny a rozbít odloženou partii. */
+  if(reviewing())return;
+  if(UI.busy||UI.pending||s.phase!=='place'||!isHuman(s.turn))return;
+
+  let c=UI.armed;
+  /* Zkratka u natočené karty: na označené pole stačí klepnout a položí se
+     rovnou barva, kterou tam karta předepisuje. Ručně vybraná barva má
+     přednost — když si ji hráč zvolil, myslel to vážně. */
+  if(c==null&&UI.preview){
+    const pk=card(UI.preview.ci),PW=WINDOWS[UI.preview.w];
+    const i=PW.indexOf(f);
+    if(i>=0){
+      const need=[pk.c,pk.a[0],pk.a[1],pk.a[2]][i];
+      if(topStone(s,f)!==need)c=need;
+    }
+  }
+  if(c==null){toast(T('tPick'));return;}
+  if(s.supply[c]<=0){toast(T('tOut',cname(c)));return;}
+
+  snapshot();
+  rec(REC_PLACE,f,c);
+  place(s,f,c);
+  UI.lastPlaced=f;UI.hintMove=null;UI.lastAnalysis=null;
+  say(T('lgPlaced',pname(s.turn),cname(c),fieldName(f)));
+  if(s.phase==='place'&&s.supply[c]<=0&&UI.armed===c)UI.armed=null;
+  render();step();
+}
+
+function declareQuartino(ci){
+  const s=UI.state;
+  const q=UI.quartinos.find(x=>x.card===ci);
+  if(!q)return;
+  snapshot();
+  rec(REC_QUARTINO,q.card,q.win);
+  playQuartino(s,s.turn,q.card,q.win);
+  flashQuartino(q.win);
+  UI.quartinos=[];
+  say(T('lgQuartino',pname(s.turn),s.players[s.turn].played.length),true);
+  render();step();
+}
+
+/* Posune hru dopředu, dokud nedojde k něčemu, co vyžaduje člověka.
+   Volá se po každé změně stavu. Není to smyčka while, ale řetěz volání přes
+   setTimeout — jinak by prohlížeč při tahu AI zamrzl a nestihl překreslit. */
+/* Naplánuje step() tak, aby ho undo/nová partie uměly zneplatnit. */
+function schedStep(ms){const gen=UI.gen;setTimeout(()=>{if(gen===UI.gen)step();},ms);}
+
+function step(){
+  const s=UI.state;
+  if(reviewing())return;          // při přehrávání AI nehraje
+  if(s.winner!=null){finishGame();return;}
+  if(UI.busy)return;              // čekající tah AI ještě nedoběhl
+
+  if(s.phase==='resolve'){
+    const q=findQuartinos(s,s.turn);
+    if(q.length){
+      if(isHuman(s.turn)){UI.quartinos=q;render();return;}
+      const pk=q.length===1?q[0]:bestQuartino(s,s.turn,q);
+      rec(REC_QUARTINO,pk.card,pk.win);
+      playQuartino(s,s.turn,pk.card,pk.win);
+      flashQuartino(pk.win);
+      say(T('lgQuartino',pname(s.turn),s.players[s.turn].played.length),true);
+      render();schedStep(420);return;
+    }
+    rec(REC_END);endTurn(s);UI.armed=null;render();schedStep(120);return;
+  }
+
+  if(s.phase==='turnStart'){
+    if(isHuman(s.turn)&&barvaAvailable(s)){UI.pending={kind:'barva'};render();return;}
+    resolveTurnStart(isHuman(s.turn)?false:wantsBarva(s,s.turn));
+    return;
+  }
+
+  if(s.phase==='place'&&!isHuman(s.turn)){aiMove();return;}
+  render();
+}
+
+function aiMove(){
+  const s=UI.state;
+  /* ZÁVOD S TLAČÍTKEM ZPĚT — nemazat žádnou z těch dvou kontrol níž.
+     Tah AI běží přes setTimeout a mezi tahy jsou další časovače (step),
+     během kterých je busy=false a Zpět je aktivní. Stisk v té mezeře
+     vymění UI.state za snímek, jenže closure tady drží STARÝ objekt:
+     bez kontroly by položila kámen do zahozeného stavu, případně by
+     navazující step() pustil AI znovu do pozice po undo. Reprodukováno
+     frontovou simulací časové osy; undo a newGame proto zvyšují UI.gen
+     a každý probuzený časovač si ověří, že svět mezitím nepřeskočil. */
+  const gen=UI.gen;
+  UI.busy=true;render();
+  setTimeout(()=>{
+    /* Tři nezávislé důvody, proč se probuzený tah AI musí zahodit:
+       – undo/nová partie mezitím zvýšily generaci nebo vyměnily stav,
+       – partie mezitím SKONČILA (poslední kámen položil někdo jiný, zatímco
+         tenhle časovač tikal) — kontrola generace to nechytí, protože konec
+         partie stav nevyměňuje,
+       – fáze už není place (Quartino/konec tahu proběhly dřív). */
+    if(gen!==UI.gen||UI.state!==s||s.winner!=null||s.phase!=='place'){UI.busy=false;render();return;}
+    let r=null;
+    const prof=profileOf(s.turn);
+    try{r=chooseMove(s,s.turn,{depth:UI.settings.depth,timeMs:UI.settings.timeMs,
+      samples:UI.settings.samples,
+      randomness:prof?prof.randomness:UI.settings.randomness});}catch(e){console.error(e);}
+    UI.busy=false;
+    if(!r){const mv=legalPlacements(s);
+      if(!mv.length){forfeitIfNoStones(s);render();step();return;}
+      r={move:mv[0]};}
+    /* forPlayer říká, z čího pohledu je hodnocení. Bez toho by šachová
+       značka v panelu nešla poctivě zobrazit — viz drawAnalysis(). */
+    UI.lastAnalysis=r.depth!==undefined?{...r,forPlayer:s.turn}:null;
+    snapshot();
+    rec(REC_PLACE,r.move.f,r.move.c);
+    place(s,r.move.f,r.move.c);
+    UI.lastPlaced=r.move.f;
+    say(T('lgPlaced',pname(s.turn),cname(r.move.c),fieldName(r.move.f)));
+    render();schedStep(260);
+  },40);
+}
+
+function finishGame(){
+  const s=UI.state;
+  if(UI._counted)return;UI._counted=true;
+  UI.stats.games++;UI.stats.wins[s.winner]=(UI.stats.wins[s.winner]||0)+1;
+  Store.set('q.stats',UI.stats);
+  say(T('lgWins',pname(s.winner)),true);
+  /* Kdyby někde chybělo rec(), přehrávání by ukazovalo jinou partii, než
+     se odehrála. Ověříme to jednou, tady, a při neshodě přehrávání radši
+     vypneme. Stojí to jedno přehrání seznamu, tedy zlomek milisekundy. */
+  if(UI.record){
+    let back=null;
+    try{back=replayTo(UI.record.mv.length);}catch(e){back=null;}
+    if(!back||JSON.stringify(back)!==JSON.stringify(s)){
+      console.warn('Záznam partie nesouhlasí s koncovým stavem — přehrávání vypnuto.');
+      UI.record=null;}
+  }
+  render();
+}
+
+/* Rozdá novou partii a posadí hráče tam, kam si řekl.
+   Volá ji tlačítko Nová partie i první načtení stránky. Kdyby to byly dvě
+   kopie kódu, jedna by se dřív nebo později opravila a druhá ne — přesně to
+   se tu už jednou stalo a první partie po otevření ignorovala volbu pozice. */
+function dealNewGame(){
+  UI.state=createState(UI.players,Math.random);
+  const pref=UI.settings.seat??'r';
+  const seat=(pref==='r')?1+Math.floor(Math.random()*UI.players)
+                         :Math.min(+pref,UI.players);
+  UI.state.turn=startingPlayer(seat,UI.players);
+}
+
+/* Nová partie je v hlavičce, tedy na jedno omylem kliknutí od Pravidel,
+   a nenávratně zahodí rozehranou hru i historii pro krokování zpět. Když je
+   tedy co ztratit, program se zeptá. Práh je schválně nízký: na prázdné
+   desce ani po dohrané partii neotravuje. */
+function gameWorthKeeping(){
+  const s=UI.state;
+  if(!s||s.winner!=null)return false;
+  return stonesOnBoard(s)>=3||s.players.some(p=>p.played.length>0);
+}
+
+/* ── Profily soupeřů ──────────────────────────────────────────────────────
+   Když je zapnuto, dostane každá AI vlastní míru náhodnosti a hraje tedy
+   jinak silně. Mění se JEN náhodnost — hloubka, čas ani vzorky ne.
+
+   PROČ PRÁVĚ NÁHODNOST A NIC JINÉHO. Změřeno v přímých soubojích:
+     • hloubka 1 proti hloubce 3 skončila 20:20. Hloubka sílu nemění.
+     • ladění vah (CENTER_GATE, LATENT_RISK, tempo, SECOND_BEST) změní
+       až třetinu tahů, ale POZOROVATELNÉ chování ne: na ohrožené pole
+       položí kámen hazardér s LATENT_RISK=0 v 56 % tahů a paranoik
+       s LATENT_RISK=8 v 60 %. Různé tahy, stejná hra. Osobnosti tudy
+       nevedou a 25 řádků v jádru AI by bylo zbytečných.
+   Zbývá náhodnost, která AI z nejlepšího tahu vystrčí. Není to povaha,
+   je to nepozornost — a podle toho jsou profily i pojmenované.
+
+   PRAHY JSOU ZMĚŘENÉ, ne odhadnuté. Párovaná rozdání (každé rozdání se
+   hraje dvakrát s prohozenými stranami):
+       náhodnost 0 proti 400 ....... 80 % ±11  (n=74, obě partie 23:1)
+       náhodnost 400 proti 600 ..... 63 %  ±9  (n=124, sloučené dvě série)
+       náhodnost 0 proti 600 ....... ~87 % (dopočet z řetězu; přímo
+                                     naměřeno jen nepárovaně na 81 %)
+   Mezi 0 a 400 je propast, mezi 400 a 600 jen náklon. Není to rovnoměrná
+   stupnice a jména to nemají předstírat.
+
+   STROP JE 600. Náhodnost 800 prohrála 22 z 22 partií — to už není slabý
+   soupeř, to je nábytek.
+
+   POZOR NA METODU, kdybys prahy někdy přeměřoval. Nepárované střídání
+   sedadel NESTAČÍ: zrcadlový zápas dvou identických nastavení mi tak vyšel
+   39 % ±12 při n=69, protože jednotlivá rozdání sama nadržují. Hraj každé
+   rozdání dvakrát s prohozenými stranami; u shodných hráčů pak dá metoda
+   přesně 50 % z konstrukce a je ověřitelná sama na sobě. */
+const PROFILES=[
+  {key:'pfFocused',    randomness:0},
+  {key:'pfDistracted', randomness:400},
+  {key:'pfAbsent',     randomness:600},
+];
+
+/* Rozdá profily AI sedadlům BEZ OPAKOVÁNÍ. Nezávislé losování pro každé
+   sedadlo by mohlo dát tři stejné soupeře a zaškrtnutí by pak neudělalo nic
+   viditelného. Když sedadel přebývá nad počet profilů (AI vs AI se čtyřmi),
+   pytlík se doplní a míchá znovu. */
+function dealProfiles(){
+  const n=UI.state?UI.state.players.length:UI.players;
+  UI.profiles=new Array(n).fill(null);
+  if(!UI.settings.profiles||UI.players<3)return;
+  let bag=[];
+  for(let p=0;p<n;p++){
+    if(isHuman(p))continue;
+    if(!bag.length){bag=PROFILES.map((_,i)=>i);
+      for(let i=bag.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));
+        [bag[i],bag[j]]=[bag[j],bag[i]];}}
+    UI.profiles[p]=bag.pop();
+  }
+}
+/* Profil daného sedadla, nebo null. Odsud si ho berou aiMove() i stojánek,
+   takže se jméno na obrazovce nemůže rozejít s tím, čím AI doopravdy hraje. */
+function profileOf(p){
+  const i=UI.profiles&&UI.profiles[p];
+  return i==null?null:PROFILES[i];
+}
+
+/* Ztlumí to, co zrovna nic neovládá: zaškrtávátko pod třemi hráči a posuvník
+   Náhodnost, když ho profily přebíjejí. Dva ovladače na tutéž věc bez
+   viditelného vítěze jsou horší než jeden. */
+function syncProfileUI(){
+  const few=UI.players<3, on=UI.settings.profiles&&!few;
+  $('chkProfiles').checked=UI.settings.profiles;
+  $('chkProfiles').disabled=few;
+  $('fldProfiles').style.opacity=few?'.45':'';
+  $('rngRand').disabled=on;
+  $('fldRand').style.opacity=on?'.45':'';
+}
+
+function newGame(){
+  if(gameWorthKeeping()&&!confirm(T('confirmNew')))return;
+  UI.gameNo++;Store.set('q.gameNo',UI.gameNo);
+  UI.mode=$('selMode').value;UI.players=+$('selPlayers').value;
+  dealNewGame();
+  UI.gen++;                      // zneplatní čekající časovače AI
+  UI.record={start:clone(UI.state),mv:[]};
+  UI.replay=null;UI.finalState=null;
+  dealProfiles();
+  UI.history=[];UI.log=[];UI.armed=null;UI.pending=null;UI.quartinos=[];
+  UI.hintMove=null;UI.lastAnalysis=null;UI.lastPlaced=null;UI._counted=false;UI.busy=false;
+  UI.cardRot={};UI.preview=null;UI.lastQuartino=null;clearTimeout(UI._qTimer);
+  say(T('lgNewGame',UI.gameNo,UI.players),true);
+  say(T('lgStarts',pname(UI.state.turn)),true);
+  saveGame();render();step();
+}
+
+function undo(){
+  if(reviewing()||!UI.history.length||UI.busy)return;
+  UI.gen++;                      // zneplatní čekající časovače AI
+  const h=UI.history.pop();
+  UI.state=h.s;
+  UI.log=UI.log.slice(Math.max(0,UI.log.length-h.logLen));
+  /* Záznam partie se musí vrátit spolu se stavem, jinak v něm zůstanou
+     rozhodnutí, která undo odestálo, a přehrání je zahraje dvakrát.
+     Přesně tohle odhalila kontrola ve finishGame(). Na rozdíl od průběhu
+     se seká zezadu — rec() přidává na konec pole. */
+  if(UI.record&&h.recLen!=null)UI.record.mv.length=Math.min(UI.record.mv.length,h.recLen);
+  UI.quartinos=[];UI.pending=null;UI.hintMove=null;
+  UI.lastAnalysis=null;UI._counted=false;
+  render();
+  /* Po návratu může být zase na tahu AI, ale schválně ji nenecháme hrát
+     hned. Jinak by hráč nemohl krokovat zpět víckrát za sebou — AI by mu
+     každý krok okamžitě přehrála. */
+}
+
+/* Jediný seznam toho, co přežije zavření stránky.
+   Ukládání i načítání čtou stejný seznam, takže se nemůže stát, že nové pole
+   přidáš do jednoho a zapomeneš na druhé. Dřív byla jména vypsaná dvakrát
+   ručně a byla to tichá časovaná bomba. */
+const PERSISTED=['state','mode','players','log','gameNo','profiles','record'];
+const PERSIST_FALLBACK={mode:'hva',players:2,log:[],gameNo:0,profiles:[],record:null};
+
+function saveGame(){
+  if(reviewing())return;   // v přehrávání je UI.state minulá pozice, ne skutečná
+  const out={};
+  for(const k of PERSISTED)out[k]=UI[k];
+  Store.set('q.game',out);
+}
+function loadGame(){
+  const g=Store.get('q.game',null);
+  if(!g||!g.state)return false;
+  for(const k of PERSISTED)UI[k]=(g[k]!==undefined&&g[k]!==null)?g[k]:PERSIST_FALLBACK[k];
+  $('selMode').value=UI.mode;$('selPlayers').value=String(UI.players);
+  return true;
+}
+
+/* ── Ovládací prvky: navázání posluchačů na tlačítka a přepínače ──────── */
+function bindSettings(){
+  const S=UI.settings;
+  const wire=(id,lbl,key,fmt)=>{
+    const el=$(id);el.value=S[key];
+    const upd=()=>{S[key]=+el.value;$(lbl).textContent=fmt(+el.value);Store.set('q.settings',S);};
+    el.addEventListener('input',upd);upd();
+  };
+  wire('rngDepth','lblDepth','depth',v=>v);
+  wire('rngTime','lblTime','timeMs',v=>(v/1000).toFixed(1)+' s');
+  wire('rngSamples','lblSamples','samples',v=>v);
+  wire('rngRand','lblRand','randomness',v=>v===0?T('randOff'):v);
+  syncProfileUI();
+  applyTheme(S.theme);
+}
+/* Pamatuje si, které sekce v postranním panelu nechal hráč otevřené.
+   Je to čistě kosmetika, takže poškozená uložená hodnota nemůže hru rozbít —
+   neznámý klíč prostě zůstane na výchozím nastavení z HTML.
+
+   Používá se nativní prvek details/summary místo vlastního přepínače. Zadarmo
+   tím funguje klávesnice, čtečky obrazovky i vyhledávání v stránce. */
+/* Nabídka pozic se přestavuje pokaždé, když se změní počet hráčů, aby
+   nenabízela pozici, která neexistuje. */
+function fillSeatOptions(){
+  const sel=$('selSeat'), want=String(UI.settings.seat??'r');
+  let html=`<option value="r">${T('seatRandom')}</option>`;
+  for(let k=1;k<=UI.players;k++)html+=`<option value="${k}">${T('seatNth',k)}</option>`;
+  sel.innerHTML=html;
+  sel.value=[...sel.options].some(o=>o.value===want)?want:'r';
+  sel.disabled=(UI.mode==='ava');       // bez lidského hráče nemá co znamenat
+}
+
+function bindSections(){
+  const open=Store.get('q.sections',null);
+  document.querySelectorAll('.sec').forEach(d=>{
+    const k=d.dataset.sec;
+    if(open&&k in open)d.open=!!open[k];
+    d.addEventListener('toggle',()=>{
+      const cur=Store.get('q.sections',{})||{};
+      cur[k]=d.open;Store.set('q.sections',cur);
+    });
+  });
+}
+
+/* Vyplní každý prvek, který má atribut data-i18n. Volá se jednou při startu
+   a pak při každém přepnutí jazyka, takže se statické popisky nikdy
+   nerozejdou s tabulkou textů. */
+function applyStaticText(){
+  document.querySelectorAll('[data-i18n]').forEach(el=>{
+    el.textContent=T(el.dataset.i18n);
+  });
+  /* Totéž pro popisky, které nejsou vidět a čte je jen čtečka obrazovky.
+     Vlastní atribut je nutný: textContent a aria-label se u téhož prvku
+     vylučují — deska má obsah kreslený, ne psaný. */
+  document.querySelectorAll('[data-i18n-aria]').forEach(el=>{
+    el.setAttribute('aria-label',T(el.dataset.i18nAria));
+  });
+  document.documentElement.lang=LANG;
+  document.title='QUARTINO DUEL';
+  $('btnLang').textContent=T('flagNext')+' '+T('langNext');
+  $('btnTheme').textContent=UI.settings.theme==='dark'?T('themeLight'):T('themeDark');
+}
+
+/* Přepnutí jazyka mění jen texty. Na stav hry nesahá, takže rozehraná partie
+   pokračuje dál — jen se přejmenují popisky. */
+function setLang(l){
+  LANG=(l==='cs')?'cs':'en';
+  UI.settings.lang=LANG;Store.set('q.settings',UI.settings);
+  applyStaticText();
+  fillSeatOptions();       // option labels are translated too
+  bindSettings();          // slider labels carry translated units
+  if(UI.state)render();
+}
+
+function applyTheme(t){
+  document.documentElement.setAttribute('data-theme',t==='dark'?'dark':'light');
+  $('btnTheme').textContent=t==='dark'?T('themeLight'):T('themeDark');
+  UI.settings.theme=t;Store.set('q.settings',UI.settings);refreshCss();
+  if(UI.state)render();
+}
+
+function openDlg(title,html){$('dlgTitle').textContent=title;$('dlgBody').innerHTML=html;$('dlg').showModal();}
+
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   5. AUTOTEST
+   ───────────────────────────────────────────────────────────────────────────
+   Celý testovací rámec jsou tři funkce a žádná knihovna:
+
+       t(nazev, fn)   spustí test; když vyhodí výjimku, je to pád
+       eq(a, b, kde)  porovná hodnoty a při neshodě řekne co čekal a co dostal
+       ok(podminka)   ověří, že něco platí
+
+   Test je prostě funkce, která buď doběhne, nebo vyhodí výjimku. Nic víc
+   testovací framework ve skutečnosti nedělá.
+
+   Testy nehrají partie, ale skládají pozice přímo přes pomocníky bare() a
+   put(). Jsou proto rychlé a hlavně DETERMINISTICKÉ: když spadnou, spadnou
+   pokaždé stejně. Test, který padá jen občas, je horší než žádný.
+
+   Spustit se dají tlačítkem v panelu Rozbor, z konzole voláním
+   quartinoSelfTest(), nebo bez prohlížeče příkazem node run.js.
+   ═══════════════════════════════════════════════════════════════════════════ */
+function runTests(silent){
+  const out=[];let pass=0,fail=0;
+  const t=(name,fn)=>{try{fn();pass++;out.push([1,name]);}catch(e){fail++;out.push([0,name+' — '+e.message]);}};
+  const eq=(a,b,m)=>{if(JSON.stringify(a)!==JSON.stringify(b))throw new Error(`${m||''} expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);};
+  const ok=(c,m)=>{if(!c)throw new Error(m||'assertion failed');};
+  const bare=()=>{const s=createState(2,()=>.5);s.players.forEach(p=>{p.hand=[];p.played=[];});return s;};
+  const put=(s,f,...cs)=>{for(const c of cs){s.stacks[f].push(c);s.supply[c]--;}};
+  const [Rr,Yy,Gg,Bb]=[0,1,2,3];
+
+  t('the deck is 24 permutations, each position a different color',()=>{
+    eq(DECK.length,24);
+    eq(new Set(DECK.map(c=>c.c+''+c.a.join(''))).size,24);
+    for(const c of DECK)eq(new Set([c.c,...c.a]).size,4);});
+  t('eight windows, each the center plus three adjacent outer fields',()=>{
+    eq(WINDOWS.length,8);
+    for(const w of WINDOWS){eq(w[0],0);
+      for(let k=0;k<2;k++)eq(((w[k+2]-1)-(w[k+1]-1)+8)%8,1);}});
+  t('the center lies in all eight windows',()=>{
+    let n=0;for(const w of WINDOWS)if(w.includes(0))n++;eq(n,8);});
+  t('the Color Bonus counts buried stones too',()=>{
+    const s=bare();put(s,1,Rr);put(s,2,Rr);put(s,3,Rr);
+    ok(!barvaAvailable(s));put(s,4,Rr,Yy);
+    eq(topStone(s,4),Yy);ok(barvaAvailable(s));});
+  t('the Color Bonus is optional, the Column Clear is mandatory',()=>{
+    const s=bare();put(s,1,Rr);put(s,2,Rr);put(s,3,Rr);put(s,4,Rr);
+    eq(beginTurn(clone(s),false).budget,1);
+    eq(beginTurn(clone(s),true).budget,2);});
+  t('a Column Clear empties the whole field and returns the stones',()=>{
+    const s=bare();put(s,5,Rr,Yy,Gg,Bb);
+    const before=s.supply.reduce((a,b)=>a+b,0);
+    const i=beginTurn(s,false);
+    eq(i.sloupec,[5]);eq(i.budget,2);eq(s.stacks[5],[]);
+    eq(s.supply.reduce((a,b)=>a+b,0),before+4);});
+  t('both bonuses at once give three stones',()=>{
+    const s=bare();put(s,1,Rr,Rr,Rr,Rr);
+    eq(beginTurn(s,true).budget,3);});
+  t('the Color Bonus is judged before the column is removed',()=>{
+    const s=bare();put(s,1,Rr,Rr,Rr,Rr);
+    const i=beginTurn(s,true);eq(i.barvaClaimed,true);eq(colorCount(s,Rr),0);});
+  t('the 13th stone forces a Color Bonus',()=>{
+    const s=bare();const o=[Rr,Yy,Gg,Bb];
+    for(let i=0;i<12;i++)put(s,i%9,o[i%4]);
+    ok(!barvaAvailable(s));put(s,0,Rr);ok(barvaAvailable(s));});
+  t('only top stones form a Quartino',()=>{
+    const s=bare();s.players[0].hand=[0];
+    const c=DECK[0],W=WINDOWS[3];
+    s.stacks[W[0]]=[c.c];for(let k=0;k<3;k++)s.stacks[W[1+k]]=[c.a[k]];
+    eq(findQuartinos(s,0).length,1);
+    s.stacks[W[2]].push([0,1,2,3].find(x=>x!==c.a[1]));
+    eq(findQuartinos(s,0),[]);});
+  t('a card can be matched in all eight rotations',()=>{
+    for(let w=0;w<8;w++){const s=bare();s.players[0].hand=[5];
+      const c=DECK[5],W=WINDOWS[w];
+      s.stacks[W[0]]=[c.c];for(let k=0;k<3;k++)s.stacks[W[1+k]]=[c.a[k]];
+      ok(findQuartinos(s,0).some(q=>q.win===w),'rotace '+w);}});
+  t('a Quartino removes exactly four top stones',()=>{
+    const s=bare();s.players[0].hand=[0];
+    const c=DECK[0],W=WINDOWS[0];
+    s.stacks[W[0]]=[Gg,c.c];for(let k=0;k<3;k++)s.stacks[W[1+k]]=[Gg,c.a[k]];
+    const h=W.map(f=>s.stacks[f].length);
+    playQuartino(s,0,0,0);
+    W.forEach((f,i)=>eq(s.stacks[f].length,h[i]-1));});
+  t('uncovering after a Quartino can yield another Quartino',()=>{
+    const s=bare();const c1=DECK[0],c2=DECK[1];s.players[0].hand=[0,1];
+    const W=WINDOWS[0];
+    s.stacks[W[0]]=[c2.c,c1.c];
+    for(let k=0;k<3;k++)s.stacks[W[1+k]]=[c2.a[k],c1.a[k]];
+    playQuartino(s,0,0,0);
+    ok(findQuartinos(s,0).some(q=>q.card===1));});
+  t('the fourth card ends the game',()=>{
+    const s=bare();s.players[0].hand=[7];s.players[0].played=[0,1,2];
+    const c=DECK[7],W=WINDOWS[2];
+    s.stacks[W[0]]=[c.c];for(let k=0;k<3;k++)s.stacks[W[1+k]]=[c.a[k]];
+    playQuartino(s,0,7,2);eq(s.winner,0);eq(s.phase,'over');});
+  t('board plus supply is always 28 stones',()=>{
+    let x=7;const rnd=()=>(x=(x*1103515245+12345)%2147483648)/2147483648;
+    const s=createState(2,rnd);
+    const tot=()=>stonesOnBoard(s)+s.supply.reduce((a,b)=>a+b,0);
+    for(let i=0;i<500&&!s.winner;i++){
+      if(s.phase==='turnStart')beginTurn(s,rnd()<.5);
+      else if(s.phase==='place'){const mv=legalPlacements(s);
+        if(!mv.length){forfeitIfNoStones(s);continue;}
+        const m=mv[Math.floor(rnd()*mv.length)];place(s,m.f,m.c);}
+      else{const q=findQuartinos(s,s.turn);
+        if(q.length)playQuartino(s,s.turn,q[0].card,q[0].win);else endTurn(s);}
+      eq(tot(),28,'krok '+i);
+      for(let c=0;c<4;c++)ok(s.supply[c]>=0,'supply went negative');}});
+  t('the generator never offers a color that has run out',()=>{
+    const s=bare();s.supply=[0,3,3,3];s.phase='place';s.toPlace=1;
+    const mv=legalPlacements(s);
+    eq(mv.length,27);ok(mv.every(m=>m.c!==Rr));});
+  t('card distance equals the count of mismatched fields',()=>{
+    const s=bare();const c=DECK[0],W=WINDOWS[0];
+    eq(windowDistance(s,c,0),4);
+    s.stacks[W[0]]=[c.c];eq(windowDistance(s,c,0),3);
+    s.stacks[W[1]]=[[0,1,2,3].find(x=>x!==c.a[0])];eq(windowDistance(s,c,0),3);
+    s.stacks[W[1]].push(c.a[0]);eq(windowDistance(s,c,0),2);});
+  t('the AI finds the winning stone',()=>{
+    const s=createState(2,()=>.5);
+    s.players[0].hand=[3];s.players[0].played=[0,1,2];
+    const c=DECK[3],W=WINDOWS[4];
+    s.stacks[W[0]]=[c.c];s.stacks[W[1]]=[c.a[0]];s.stacks[W[2]]=[c.a[1]];
+    s.phase='turnStart';
+    const r=chooseMove(s,0,{depth:2,timeMs:1200,samples:1});
+    ok(r&&r.move.f===W[3]&&r.move.c===c.a[2],'the AI failed to complete the card');});
+
+  t('card rotation matches the window on the board',()=>{
+    /* Uzel i karty natočené na okno w leží na úhlu -90+45(w+i). Musí to být
+       týž úhel jako u pole WINDOWS[w][1+i], jinak by promítnutí na desku
+       ukazovalo jinam, než kam se kámen doopravdy pokládá. */
+    const norm=x=>((x%360)+360)%360;
+    for(let w=0;w<8;w++){
+      const fields=WINDOWS[w].slice(1);
+      fields.forEach((f,i)=>{
+        eq(norm(-90+45*(w+i)),norm(-90+45*(f-1)),`window ${w}, node ${i}:`);});}});
+  t('the default rotation reproduces the printed card (arc on top)',()=>{
+    /* w=7 dává uzly na -135, -90 a -45 stupňů, tedy vlevo nahoře, nahoře
+       a vpravo nahoře — přesně jako na dřevěné kartě. */
+    const norm=x=>((x%360)+360)%360;
+    eq([0,1,2].map(i=>norm(-90+45*(CARD_HOME+i))),[norm(-135),norm(-90),norm(-45)]);});
+  t('eight taps return the card to its starting position',()=>{
+    let w=CARD_HOME;for(let i=0;i<8;i++)w=(w+1)%8;
+    eq(w,CARD_HOME);});
+
+  /* ---- tabulka textů ----------------------------------------------------- */
+  t('both language tables hold exactly the same keys',()=>{
+    const ke=Object.keys(I18N.en).sort(), kc=Object.keys(I18N.cs).sort();
+    const onlyEn=ke.filter(k=>!(k in I18N.cs)), onlyCs=kc.filter(k=>!(k in I18N.en));
+    eq(onlyEn,[],'keys missing from cs:');
+    eq(onlyCs,[],'keys missing from en:');});
+  t('matching keys have matching shapes and arities',()=>{
+    for(const k of Object.keys(I18N.en)){
+      const a=I18N.en[k], b=I18N.cs[k];
+      eq(typeof b,typeof a,`key ${k} type:`);
+      if(typeof a==='function')eq(b.length,a.length,`key ${k} arity:`);
+      if(Array.isArray(a))eq(b.length,a.length,`key ${k} length:`);}});
+  t('an unknown key renders visibly rather than blank',()=>{
+    ok(T('nosuchkey').indexOf('nosuchkey')>=0,'missing key should be visible');});
+
+  /* ---- popisek fáze ------------------------------------------------------ */
+  t('phase label counts stones placed, not stones left',()=>{
+    const s=bare();s.phase='place';s.toPlace=3;s.turnBudget=3;
+    const v={pending:null,quartinos:[]};
+    ok(/1/.test(phaseLabel(s,v))&&/3/.test(phaseLabel(s,v)),'start of a 3-stone turn');
+    s.toPlace=1;
+    ok(/3/.test(phaseLabel(s,v)),'last stone of a 3-stone turn');});
+  t('phase label prefers the more urgent state',()=>{
+    const s=bare();s.phase='place';s.toPlace=1;s.turnBudget=1;
+    eq(phaseLabel(s,{pending:{kind:'barva'},quartinos:[]}),T('phBonus'));
+    eq(phaseLabel(s,{pending:null,quartinos:[{card:0,win:0}]}),T('phQuartino'));
+    s.winner=0;
+    eq(phaseLabel(s,{pending:{},quartinos:[{}]}),T('phOver'),'game over outranks everything:');});
+  t('phase label survives a state built without turnBudget',()=>{
+    const s=bare();s.phase='place';s.toPlace=2;delete s.turnBudget;
+    ok(phaseLabel(s,{pending:null,quartinos:[]}).length>0,'must not produce NaN or blank');});
+
+  /* ---- volba pozice u stolu ---------------------------------------------- */
+  t('seat choice puts you exactly where you asked',()=>{
+    /* Projdeme skutečné pořadí tahů od spočítaného otevírajícího hráče
+       a ověříme, na kolikáté pozici hráč 0 doopravdy skončí. */
+    for(let n=2;n<=4;n++)for(let k=1;k<=n;k++){
+      let p=startingPlayer(k,n),pos=0;
+      for(let i=1;i<=n;i++){ if(p===0){pos=i;break;} p=(p+1)%n; }
+      eq(pos,k,`${n} players, seat ${k}:`);}});
+  t('seat choice never returns a player who does not exist',()=>{
+    for(let n=2;n<=4;n++)for(const k of [-5,0,1,n,n+3,99]){
+      const o=startingPlayer(k,n);
+      ok(Number.isInteger(o)&&o>=0&&o<n,`n=${n}, seat=${k} gave ${o}`);}});
+  t('sitting first still means opening the game',()=>{
+    for(let n=2;n<=4;n++)eq(startingPlayer(1,n),0,`${n} players:`);});
+
+  t('new game asks only when a real game is under way',()=>{
+    const keep=UI.state, keepQ=UI.quartinos;
+    UI.quartinos=[];
+    UI.state=bare();
+    ok(!gameWorthKeeping(),'empty board must not nag');
+    put(UI.state,1,Rr);put(UI.state,2,Yy);
+    ok(!gameWorthKeeping(),'two stones is not a game yet');
+    put(UI.state,3,Gg);
+    ok(gameWorthKeeping(),'three stones is worth protecting');
+    UI.state.winner=0;
+    ok(!gameWorthKeeping(),'a finished game must not nag');
+    UI.state=bare();UI.state.players[0].played=[0];
+    ok(gameWorthKeeping(),'a played card is worth protecting');
+    UI.state=keep;UI.quartinos=keepQ;});
+
+  /* ---- poctivá hra: AI nesmí znát cizí karty ----------------------------- */
+  const seeded=n=>{let x=n>>>0;return()=>(x=(x*1103515245+12345)%2147483648)/2147483648;};
+  const pos=hand=>{const s=createState(2,seeded(11));
+    s.players[0].hand=[0,1,2,3];s.players[1].hand=hand.slice();
+    s.players[0].played=[];s.players[1].played=[];
+    s.stacks=[[2],[0],[1],[],[3],[1],[],[2],[]];s.supply=[5,5,5,6];
+    s.phase='turnStart';s.turn=0;s.toPlace=0;return s;};
+
+  t('reaching for a hidden card throws instead of returning nonsense',()=>{
+    let threw=false;try{card(HIDDEN);}catch(e){threw=true;}
+    ok(threw,'card(HIDDEN) should have thrown');});
+  t('the redacted view hides foreign cards and leaves only their count',()=>{
+    const s=pos([8,9,10,11]),v=redactFor(s,0);
+    eq(v.players[0].hand,[0,1,2,3],'own hand is untouched:');
+    eq(v.players[1].hand,[HIDDEN,HIDDEN,HIDDEN,HIDDEN],'foreign hand is redacted:');
+    eq(v.stacks,s.stacks,'board unchanged:');});
+  t('determinization fills in the hidden cards and leaves none',()=>{
+    const v=redactFor(pos([8,9,10,11]),0);
+    ok(hasHidden(v));const w=determinize(v,0,seeded(5));
+    ok(!hasHidden(w),'a hidden card was left behind');
+    for(const ci of w.players[1].hand)ok(!v.players[0].hand.includes(ci),'it dealt out my own cards');});
+  t('THE AI CANNOT SEE OPPONENT CARDS — different hand, same move',()=>{
+    const o={depth:3,timeMs:20000,samples:4};
+    const A=chooseMove(pos([8,9,10,11]),0,{...o,rng:seeded(42)});
+    const B=chooseMove(pos([16,17,18,19]),0,{...o,rng:seeded(42)});
+    const C=chooseMove(pos([20,21,22,23]),0,{...o,rng:seeded(42)});
+    eq([A.move.f,A.move.c],[B.move.f,B.move.c],'hand 1 vs 2:');
+    eq([A.move.f,A.move.c],[C.move.f,C.move.c],'hand 1 vs 3:');
+    eq(A.score,B.score,'score:');eq(A.nodes,B.nodes,'positions searched:');});
+  t('…and not because it always plays the same move',()=>{
+    const o={depth:3,timeMs:20000,samples:4};
+    const s2=pos([8,9,10,11]);s2.stacks=[[1],[3],[0],[2],[],[],[1],[],[0]];
+    const A=chooseMove(pos([8,9,10,11]),0,{...o,rng:seeded(42)});
+    const D=chooseMove(s2,0,{...o,rng:seeded(42)});
+    ok(A.move.f!==D.move.f||A.move.c!==D.move.c,'a different board should draw a different move');});
+  t('the AI does see what it MAY see — played cards are public',()=>{
+    const o={depth:3,timeMs:20000,samples:4};
+    const s2=pos([9,10,11]);s2.players[1].played=[8];
+    const A=chooseMove(pos([8,9,10,11]),0,{...o,rng:seeded(42)});
+    const B=chooseMove(s2,0,{...o,rng:seeded(42)});
+    ok(A.move.f!==B.move.f||A.move.c!==B.move.c||A.score!==B.score,
+       'a played card is public and should register');});
+
+  if(!silent)openDlg(T('dlgTests'),
+    `<p>${T('testSummary',pass,fail)}</p><div class="tres">`+
+    out.map(([o,n])=>`<div class="${o?'tok':'tbad'}">${o?'✓':'✗'} ${n}</div>`).join('')+'</div>');
+  return {pass,fail,out};
+}
+/* Vystaveno ven, aby šel autotest spustit z konzole prohlížeče — a hlavně aby
+   ho mohl skript run.js pustit bez prohlížeče na SKUTEČNÉM odeslaném souboru,
+   ne na jeho kopii. Testovat kopii je zrádné: chyba může být přesně v tom,
+   co se do kopie nedostalo. */
+window.quartinoSelfTest=runTests;
+
+/* ── Start ────────────────────────────────────────────────────────────────
+   Nastaví ovládací prvky, vyplní texty, obnoví rozehranou partii nebo rozdá
+   novou a rozjede překreslovací smyčku. Poslední řádek volá step(), takže
+   pokud je na tahu AI, hned začne přemýšlet. */
+$('btnRules').addEventListener('click',()=>openDlg(T('dlgRules'),T('rules')));
+$('btnProve').addEventListener('click',runTests);
+$('dlgClose').addEventListener('click',()=>$('dlg').close());
+$('btnTheme').addEventListener('click',()=>applyTheme(UI.settings.theme==='dark'?'light':'dark'));
+$('btnLang').addEventListener('click',()=>setLang(LANG==='cs'?'en':'cs'));
+$('btnNew').addEventListener('click',newGame);
+$('btnUndo').addEventListener('click',undo);
+$('selMode').addEventListener('change',()=>{UI.mode=$('selMode').value;fillSeatOptions();render();step();});
+$('selPlayers').addEventListener('change',()=>{UI.players=+$('selPlayers').value;
+  fillSeatOptions();syncProfileUI();newGame();});
+/* Zaškrtnutí se projeví HNED, bez nové partie. Je to nastavení soupeřů,
+   ne změna pravidel — nutit kvůli tomu dotaz na zahození partie by bylo
+   víc otravné než užitečné. */
+$('chkProfiles').addEventListener('change',()=>{
+  UI.settings.profiles=$('chkProfiles').checked;
+  Store.set('q.settings',UI.settings);
+  dealProfiles();syncProfileUI();saveGame();render();});
+$('selSeat').addEventListener('change',()=>{
+  UI.settings.seat=$('selSeat').value;Store.set('q.settings',UI.settings);});
+$('btnHint').addEventListener('click',()=>{
+  const s=UI.state;
+  if(s.phase!=='place'||UI.busy){toast(T('tSuggestOnly'));return;}
+  UI.busy=true;render();
+  setTimeout(()=>{
+    const r=chooseMove(s,s.turn,{depth:UI.settings.depth,timeMs:UI.settings.timeMs,samples:UI.settings.samples});
+    UI.busy=false;
+    if(r){UI.hintMove=r.move;UI.lastAnalysis={...r,forPlayer:s.turn};UI.armed=r.move.c;
+      toast(T('tRecommend',cname(r.move.c),fieldName(r.move.f)));}
+    render();},40);
+});
+$('btnAnalyse').addEventListener('click',()=>{
+  const s=UI.state;
+  if(s.phase!=='place'||UI.busy){toast(T('tAnalyzeOnly'));return;}
+  UI.busy=true;render();
+  setTimeout(()=>{
+    const r=chooseMove(s,s.turn,{depth:UI.settings.depth,timeMs:UI.settings.timeMs,samples:UI.settings.samples});
+    /* Příznak quiet nese výsledek, ne globální stav. Kdyby visel na UI,
+       rozešel by se s daty, která zrovna v panelu leží — po tahu AI se do
+       lastAnalysis zapíše jiný rozbor a příznak by tam zůstal viset. */
+    UI.lastAnalysis=r?{...r,quiet:true,forPlayer:s.turn}:null;
+    UI.busy=false;render();},40);
+});
+$('btnExport').addEventListener('click',()=>{
+  const blob=new Blob([JSON.stringify({v:1,state:UI.state,mode:UI.mode,players:UI.players,log:UI.log,profiles:UI.profiles,record:UI.record},null,1)],
+    {type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download=`quartino-duel-${UI.gameNo}.json`;a.click();URL.revokeObjectURL(a.href);
+});
+$('btnImport').addEventListener('click',()=>$('fileIn').click());
+$('fileIn').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;
+  const rd=new FileReader();
+  rd.onload=()=>{try{const d=JSON.parse(rd.result);
+    if(!d.state||!Array.isArray(d.state.stacks))throw new Error('unexpected file contents');
+    UI.state=d.state;UI.mode=d.mode||'hva';UI.players=d.players||d.state.players.length;
+    UI.log=d.log||[];UI.history=[];UI.quartinos=[];UI.pending=null;UI._counted=false;
+    UI.profiles=Array.isArray(d.profiles)?d.profiles:[];
+    /* Bez záznamu se přehrávání prostě nenabídne, místo aby ukazovalo nesmysl. */
+    UI.record=(d.record&&d.record.start&&Array.isArray(d.record.mv))?d.record:null;
+    UI.replay=null;UI.finalState=null;
+    $('selMode').value=UI.mode;$('selPlayers').value=String(UI.players);
+    say(T('lgLoaded'),true);render();step();
+  }catch(err){toast(T('tLoadFail',err.message));}};
+  rd.readAsText(f);e.target.value='';
+});
+$('btnResetStats').addEventListener('click',()=>{
+  UI.stats={games:0,wins:[0,0,0,0],turns:0};Store.set('q.stats',UI.stats);drawStats();});
+
+/* Zkratky bez modifikátoru jsou pohodlné, ale musí mít pojistky, jinak
+   vystřelí, kdykoli má hráč fokus jinde. Hlídáme tři věci:
+     • Ctrl/Meta/Alt — tam patří klávesa prohlížeči, ne nám,
+     • otevřený dialog — pravidla a autotest mají mít klid,
+     • fokus v poli — jinak by se psaní do formuláře pletlo s ovládáním.
+   Obě akce jsou samy o sobě bezpečné: novou partii chrání dotaz z
+   gameWorthKeeping() a Zpět nedělá nic, když není kam se vracet. */
+window.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  if($('dlg').open)return;
+  const t=e.target;
+  if(t&&(t.isContentEditable||(t.matches&&t.matches('input,select,textarea'))))return;
+  /* Šipky bere přehrávání, ale JEN po skončení partie. Během hry si je nechá
+     prohlížeč na posouvání stránky, jak je hráč zvyklý. */
+  if(UI.record&&(reviewing()||UI.state.winner!=null)){
+    const max=UI.record.mv.length, at=reviewing()?UI.replay:max;
+    if(e.key==='ArrowLeft'){e.preventDefault();replayGo(at-1);return;}
+    if(e.key==='ArrowRight'){e.preventDefault();replayGo(at+1);return;}
+    if(e.key==='Home'){e.preventDefault();replayGo(0);return;}
+    if(e.key==='End'){e.preventDefault();replayGo(max);return;}
+  }
+  const k=e.key.toLowerCase();
+  if(k==='n'){e.preventDefault();newGame();}
+  else if(k==='u'){e.preventDefault();undo();}
+});
+
+bindSettings();
+bindSections();
+fillSeatOptions();
+applyStaticText();
+if(!loadGame()){
+  dealNewGame();
+  UI.gameNo++;Store.set('q.gameNo',UI.gameNo);
+  say(T('lgNewGame',UI.gameNo,UI.players),true);
+  say(T('lgStarts',pname(UI.state.turn)),true);
+}
+render();
+
+/* Při úplně prvním otevření ukážeme jednou pravidla — jejich sekce Ovládání
+   popisuje přesně to, co by jinak musel učit interaktivní průvodce, jenže
+   v obou jazycích, bez vlastní vrstvy a bez pozicování. Příznak se ukládá
+   PŘED otevřením: kdyby showModal() v nějakém prohlížeči selhal, ať se
+   dialog nevnucuje při každém dalším spuštění. */
+if(!Store.get('q.seen',false)){
+  Store.set('q.seen',true);
+  try{openDlg(T('dlgRules'),T('rules'));}catch(e){}
+}
+
+setInterval(()=>{if(UI.state&&!UI.busy)saveGame();},4000);
+step();
+</script>
+</body>
+</html>
